@@ -13,6 +13,8 @@
  *                                  wbpatch=4: the rack's modulation bus is
  *                                  in use; its mod.* keys follow the
  *                                  rack.<n>.* keys (RK3)
+ *                                  wbpatch=5: a route goes into the voice
+ *                                  (target=voice, RK3b)
  *
  * A .wbpatch stores what differs from its parent; flattening resolves the
  * chain (at most eight levels, no cycles) into a full ma_patch.  Parent paths

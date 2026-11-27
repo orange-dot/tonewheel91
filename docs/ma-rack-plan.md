@@ -9,7 +9,9 @@ implemented** 2026-11-16 (chorus and reverb as blocks, delay, saturator,
 compressor, `.mapatch` version 9; decisions RKD27..RKD35 in section 3):
 `docs/ma-rack-rk2.md`; listening open. **RK3 committed** 2026-11-27 (the
 modulation bus, `.mapatch` version 10; decisions RKD36..RKD45 in section 3):
-`docs/ma-rack-rk3.md`. Operator request: build reusable blocks,
+`docs/ma-rack-rk3.md`. **RK3b committed** 2026-11-27 (the bus into
+the voice, `.mapatch` version 11; RKD46..RKD50): `docs/ma-rack-rk3b.md`.
+Operator request: build reusable blocks,
 starting with an EQ, that can be inserted anywhere in the chain from the
 Patchbench, so that a sound is built from structure and not only from
 parameter edits.
@@ -191,6 +193,17 @@ The decisions below were taken while implementing. Each number marked
 
 Per-note sources (an LFO or envelope per voice) are not part of RK3b. They
 need per-voice state on the lanes and belong with RK4.
+
+Implemented 2026-11-27; evidence and measurements in `docs/ma-rack-rk3b.md`.
+The decisions below were taken while implementing.
+
+| ID | Decision |
+| --- | --- |
+| RKD46 | **The offset is applied where the voice reads its controls.** Each frame `fill_render_controls` takes the smoothed controls (the identity deltas are in the smoothers' targets) and moves the routed ones, clamped to their domain. That code is the per-voice front of both engines, so the scalar and lane paths agree by construction; a broadcast through the width layer is not needed. The Glas controls move in `ma_glas_prepare_controls`, the pool's body drive and width in its output front. An empty mask costs one test. |
+| RKD47 | **41 targets**: VCO 1 and 2 waveform levels, pulse widths and shaper levels, VCO 2 level and fine tune, sync, sync softness, cross-mod, noise, Raster mix/position/warp, BCS amount/regime, Mozaik mix/slope/contrast/drift, mixer pressure, filter cutoff/resonance/drive/envelope amount/key tracking, the formant mix, vowel and shift, the grain mix, body drive and width. Each target's range is its patch field's; the cutoff moves in octaves (9.97 over its range) and stays under .42 of the sample rate; the Mozaik contrast moves in its 0..1 control; the slope snaps to its detents after the offset. A route into a Glas mix brings Glas in, as the patch value would. |
+| RKD48 | **The bus runs one pool run ahead.** The pool renders its voices a run (up to 256 frames) ahead of the mix, so it asks the rack for the run's voice offsets first (`ma_rack_voice_ahead`). The rack steps the bus for those frames and keeps each frame's sources, depths, rack activity and follower settings, which its own ticks then replay frame by frame. A run is one frame long while a route into the voice, or a source it steps, hears the follower (it follows the rack's input frame by frame), and while a route leaves or waits for a place; a one-frame run stays on the audio thread. A frame the pool does not pass through the rack (not finite) is given back without being heard (`ma_rack_skip`). |
+| RKD49 | **Storage: `.mapatch` version 11, `wbpatch=5`.** `mod.route.<n>.target=voice` with the patch field as its param (`param=filter.cutoff_hz`). A rack without a route into the voice writes the version it wrote before. |
+| RKD50 | **Patchbench: the module controls are targets.** A routed control shows the range its routes can move it over as a band and, with audio on, its live value; with a source armed, a click on any module control makes the route (RKD44). The probe voice does not run the bus, so the module pictures show the authored sound. |
 
 **RK4 — one per-voice insert slot** after the ladder, for kinds that have a
 lane implementation in the single-source width layer (`ma_lane_ops.h`).

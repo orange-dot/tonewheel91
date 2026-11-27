@@ -335,6 +335,7 @@ typedef struct {
     float pulse_phase;
     float grain_out[2];
     float frame_grain_mix;  /* this frame's grain mix; 0 when Glas is idle */
+    float frame_mix;        /* this frame's formant mix, the rack bus's routes included (RK3b) */
     uint8_t grain_cursor[MA_FORMANTS];
     uint8_t tick_pos;
     bool retrigger;
@@ -432,6 +433,7 @@ typedef struct {
     float pitch_bend_semitones;
     ma_glide glide;
     ma_lfo lfo;
+    uint32_t ignored_release_velocities;   /* fills the hole after lfo */
     ma_character character;
     float channel_pressure;
     float poly_pressure;
@@ -441,9 +443,16 @@ typedef struct {
     ma_control_smoothers smoothers;
     float body_drive;
     float body_load_ratio;
-    float width;
-    float crossfeed;
     float master_level;
+    /* This frame's offsets from the rack's modulation bus (RK3b), set by the
+     * pool for its voices; nullptr (or an empty mask) leaves every control
+     * as the smoothers have it. Read every frame, so it shares a cache line
+     * with the last smoothers and the noise state, which the front path
+     * touches anyway. width and crossfeed (read only when targets are
+     * computed) moved to the end and the counter into a hole, so every
+     * other field keeps its pre-RK3b offset and ma_synth its size: a pool
+     * slot stays 45 cache lines (docs/ma-rack-rk3b.md, Performance). */
+    const struct ma_voice_mod *mod;
     uint64_t noise_state;
     ma_oscillator oscillator1;
     ma_oscillator oscillator2;
@@ -463,11 +472,13 @@ typedef struct {
     uint8_t note;
     uint8_t velocity;
     uint8_t channel;
-    uint32_t ignored_release_velocities;
     bool note_active;
+    float width;
+    float crossfeed;
 } ma_synth;
 
 static_assert(sizeof(ma_synth) < 1024u * 1024u);
+
 
 enum {
     MA_CARD_COUNT = 5,
@@ -757,6 +768,40 @@ typedef struct {
     float minimum, maximum, initial;
     ma_rack_curve curve;
 } ma_rack_param_info;
+
+/* RK3b: the voice's continuous controls a route of the rack's modulation bus
+ * may move (docs/ma-rack-plan.md, "RK3b"). Every awake voice takes the same
+ * offset each frame, after the smoother and the identity deltas, and the
+ * value is clamped to the control's domain. Integer controls are not
+ * targets. */
+typedef enum : uint8_t {
+    MA_VT_VCO1_SAW, MA_VT_VCO1_PULSE, MA_VT_VCO1_TRIANGLE, MA_VT_VCO1_SINE, MA_VT_VCO1_PULSE_WIDTH,
+    MA_VT_VCO1_TRI_SINE, MA_VT_VCO1_TRI_SAW,
+    MA_VT_VCO2_SAW, MA_VT_VCO2_PULSE, MA_VT_VCO2_TRIANGLE, MA_VT_VCO2_SINE, MA_VT_VCO2_PULSE_WIDTH,
+    MA_VT_VCO2_TRI_SINE, MA_VT_VCO2_TRI_SAW,
+    MA_VT_VCO2_LEVEL, MA_VT_VCO2_FINE_CENTS,
+    MA_VT_SYNC, MA_VT_SYNC_SOFTNESS, MA_VT_CROSSMOD, MA_VT_NOISE,
+    MA_VT_RASTER_MIX, MA_VT_RASTER_POSITION, MA_VT_RASTER_WARP,
+    MA_VT_BCS_AMOUNT, MA_VT_BCS_REGIME,
+    MA_VT_MOZAIK_MIX, MA_VT_MOZAIK_SLOPE, MA_VT_MOZAIK_CONTRAST, MA_VT_MOZAIK_DRIFT,
+    MA_VT_MIXER_PRESSURE,
+    MA_VT_CUTOFF_HZ, MA_VT_RESONANCE, MA_VT_FILTER_DRIVE, MA_VT_ENV_AMOUNT, MA_VT_KEYTRACK,
+    MA_VT_FORMANT_MIX, MA_VT_FORMANT_VOWEL, MA_VT_FORMANT_SHIFT, MA_VT_GRAIN_MIX,
+    MA_VT_BODY_DRIVE, MA_VT_WIDTH,
+    MA_VOICE_TARGET_COUNT,
+} ma_voice_target;
+static_assert(MA_VOICE_TARGET_COUNT <= 64, "a frame's targets are a uint64_t mask");
+/* A target's range in the control's own units, the one a route's depth is a
+ * fraction of: linear, or logarithmic for the cutoff. The mozaik contrast is
+ * its 0..1 control. False out of range. */
+[[nodiscard]] bool ma_voice_target_info(ma_voice_target target, ma_rack_param_info *info);
+/* One frame of offsets: `mask` has a bit for each target whose routes sum to
+ * something other than zero this frame; `sum` holds that sum, in the
+ * target's normalized range. */
+typedef struct ma_voice_mod {
+    uint64_t mask;
+    float sum[MA_VOICE_TARGET_COUNT];
+} ma_voice_mod;
 [[nodiscard]] unsigned ma_rack_param_count(ma_rack_kind kind);
 [[nodiscard]] bool ma_rack_param_info_at(ma_rack_kind kind, unsigned index,
                                          ma_rack_param_info *info);
@@ -800,6 +845,7 @@ enum {
     MA_NOTEENV_ATTACK_MS = 0, MA_NOTEENV_DECAY_MS = 1, MA_NOTEENV_SUSTAIN = 2, MA_NOTEENV_RELEASE_MS = 3,
     MA_NOTEENV_LEGATO = 4, MA_NOTEENV_PARAM_COUNT = 5,
     MA_MOD_UNIT_PARAMS = 5, MA_MOD_ROUTES = 16, MA_MOD_KNOBS = 4,
+    MA_MOD_AHEAD = 256,            /* frames the bus steps ahead for a pool: MA_POOL_RUN */
     MA_MOD_CONTROLS = MA_MOD_SOURCE_COUNT - MA_MOD_KNOB1,   /* knobs, macros, wheel, pressure */
     MA_MOD_PARAM_MIX = 255,        /* a route's param: the block's mix */
 };
@@ -823,6 +869,8 @@ enum {
 enum : uint32_t {
     MA_MOD_ID_LFO1 = 0xffffffe1u, MA_MOD_ID_LFO2 = 0xffffffe2u,
     MA_MOD_ID_FOLLOW = 0xffffffe3u, MA_MOD_ID_NOTEENV = 0xffffffe4u,
+    /* RK3b: the pool's voices; the route's param is an ma_voice_target. */
+    MA_MOD_ID_VOICE = 0xffffffe0u,
 };
 typedef struct {
     uint32_t target;               /* a slot's id or MA_MOD_ID_* */
@@ -971,6 +1019,15 @@ typedef struct { float left[MA_DELAY_CAPACITY], right[MA_DELAY_CAPACITY]; } ma_r
  * with its depth's ramp; a route that leaves fades to zero first, and one
  * that comes in starts from zero, so neither steps its target. */
 typedef struct { uint64_t phase; uint32_t cycle; float rate_hz; uint64_t step; float edge; } ma_mod_lfo;
+/* One frame of the bus as the rack's blocks read it, kept while the bus runs
+ * ahead for a pool (RK3b): the sources, each place's depth, whether a route
+ * into the rack is at work, and the follower's settings of that frame. */
+typedef struct {
+    float value[MA_MOD_SOURCE_COUNT];
+    float depth[MA_MOD_ROUTES];
+    float follow_gain_db, follow_attack_ms, follow_release_ms;
+    bool active;
+} ma_mod_frame;
 typedef struct {
     ma_mod_route route;            /* source MA_MOD_NONE: the place is free */
     ma_smoother depth;
@@ -989,13 +1046,24 @@ typedef struct {
     float env_time_ms, env_c;      /* the coefficient and the time it was computed for */
     unsigned keys;                 /* held or sustained, as the pool reports */
     float value[MA_MOD_SOURCE_COUNT];   /* this frame's sources; [MA_MOD_NONE] is 0 */
+    float depth[MA_MOD_ROUTES];         /* this frame's depth of each place */
     /* Routes into the units' own settings, noteenv's before the LFOs'. */
     ma_rack_mod self[MA_MOD_ROUTES];
     uint8_t self_count;
+    /* Routes into the pool's voices (RK3b), sorted by target. A pool asks
+     * for their offsets a run ahead (ma_rack_voice_ahead); the frames the
+     * bus stepped for it wait here for the rack's ticks, with the follower's
+     * settings of each frame. */
+    ma_rack_mod voice[MA_MOD_ROUTES];
+    uint8_t voice_count;
+    bool voice_follow;             /* a voice route hears the follower: runs of one frame */
+    uint16_t ahead_count, ahead_at;
+    ma_mod_frame ahead[MA_MOD_AHEAD];
     uint64_t seed;                 /* the pool's session seed, for the random shapes */
     uint32_t used;                 /* bit per source some place reads */
     bool busy;                     /* a unit is on or a place is taken: the bus ticks */
-    bool active;                   /* some place's depth is not zero: blocks read the bus */
+    bool active;                   /* a place into the rack has a depth: blocks read the bus */
+    bool voice_active;             /* a place into the voices has a depth (RK3b) */
     bool moving;                   /* a ramp of the bus is running */
     bool waiting;                  /* a route waits for a free place */
     bool stale;                    /* the places changed: resolve before the next frame */
@@ -1047,6 +1115,15 @@ void ma_rack_set_performance(ma_rack *rack, const float macro[MA_MACRO_COUNT], f
 void ma_rack_set_keys(ma_rack *rack, unsigned keys, bool struck);
 void ma_rack_transport_start(ma_rack *rack);
 void ma_rack_set_seed(ma_rack *rack, uint64_t seed);
+/* RK3b, for the pool the rack is attached to: step the bus up to `want`
+ * frames (at most MA_MOD_AHEAD) ahead of the rack's ticks and write each
+ * frame's voice offsets to rows[]. Returns how many frames it stepped: 0
+ * when no route into the voices is in play (nothing changes), 1 when one
+ * of them hears the follower, which follows the rack's input frame by
+ * frame. The rack's next ticks use those frames; a frame the pool does not
+ * pass through the rack is given back with ma_rack_skip. */
+[[nodiscard]] unsigned ma_rack_voice_ahead(ma_rack *rack, unsigned want, ma_voice_mod *rows);
+void ma_rack_skip(ma_rack *rack);
 [[nodiscard]] ma_frame ma_rack_tick(ma_rack *rack, ma_frame input);
 /* True while a fade, a parameter ramp or a route's depth is still moving. */
 [[nodiscard]] bool ma_rack_moving(const ma_rack *rack);
@@ -1134,6 +1211,7 @@ typedef struct {
  * up to MA_POOL_RUN frames ahead of the per-frame mix, bank by bank, so the
  * banks can run on several threads. */
 enum { MA_POOL_RUN = 256, MA_POOL_BANKS = MA_POOL_CAPACITY / MA_LANES };
+static_assert((int)MA_POOL_RUN == (int)MA_MOD_AHEAD, "the bus steps one run ahead");
 
 typedef struct {
     ma_pool_slot slot[MA_POOL_CAPACITY];
@@ -1164,6 +1242,11 @@ typedef struct {
     int16_t run_sleep[MA_POOL_CAPACITY];
     uint8_t run_part[MA_POOL_BANKS];
     uint16_t run_frames;
+    /* RK3b: the voice offsets of the run under render, one row a frame.
+     * Kept last, so its 45 KB leave every field above at its pre-RK3b
+     * offset. */
+    unsigned mod_frames;           /* rows in use; 0 = no route into the voices */
+    ma_voice_mod mod_run[MA_POOL_RUN];
 } ma_voice_pool;
 static_assert(sizeof(ma_voice_pool) < 1024u * 1024u);
 

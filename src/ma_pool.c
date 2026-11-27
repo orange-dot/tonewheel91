@@ -348,15 +348,25 @@ static void update_pan(ma_voice_pool *p, float width, float dispersion) {
  * Both give the bits of computing every voice inside this loop. Voices share
  * no state, and what decides a sleep (the group's released phase, the
  * voice's own envelope) changes only at events or in that voice. */
+/* RK3b: the pool's own controls under the rack bus's routes. */
+[[gnu::noinline]] static void pool_mod(const ma_voice_mod *m, float *width, float *drive) {
+    if (m->mask >> MA_VT_WIDTH & 1u) *width = bounded(*width + m->sum[MA_VT_WIDTH], 0, 1);
+    if (m->mask >> MA_VT_BODY_DRIVE & 1u) *drive = bounded(*drive + m->sum[MA_VT_BODY_DRIVE], 0, 1);
+}
+
 [[gnu::always_inline]] static inline ma_frame pool_front(ma_voice_pool *p, int run, bool *finite) {
     ma_voice_tick_controls(&p->control);
     ma_synth *control = &p->control;
     float width = control->width == 0 ? 0 : control->smoothers.width.current;
+    float drive = control->smoothers.body_drive.current;
+    const ma_voice_mod *mod = p->mod_frames ? &p->mod_run[run < 0 ? 0 : run] : nullptr;
+    if (mod && mod->mask) pool_mod(mod, &width, &drive);
     update_pan(p, width, control->smoothers.spatial_dispersion.current);
     float left = 0, right = 0;
     bool live_group[MA_POOL_CAPACITY] = { false };
     for (unsigned i = 0; i < p->config.limit; i++) {
         ma_pool_slot *s = &p->slot[i];
+        if (run < 0 && s->awake) s->voice.mod = mod;
         float raw = s->awake
             ? (run >= 0 ? p->run_out[i / MA_LANES][run][i % MA_LANES]
                         : ma_voice_tick_detuned(&s->voice, s->detune_cents))
@@ -391,7 +401,7 @@ static void update_pan(ma_voice_pool *p, float width, float dispersion) {
         p->output.dc_lp_left = dc;
         p->output.dc_lp_right = dc;
     }
-    return ma_output_front(&p->output, mid, side, control->smoothers.body_drive.current,
+    return ma_output_front(&p->output, mid, side, drive,
         control->smoothers.body_load_ratio.current, finite);
 }
 
@@ -414,7 +424,16 @@ static void run_banks(void *arg, unsigned part) {
             voice[l] = &p->slot[here ? i : 0].voice;   /* a lane past the limit is never active */
             detune[l] = here ? p->slot[i].detune_cents : 0.0f;
         }
+        /* RK3b: the bus's offsets, the same for every voice. Without a
+         * route into the voices the pointer is cleared once a run, not
+         * stored into eight slots every frame. */
+        if (!p->mod_frames)
+            for (unsigned l = 0; l < MA_LANES; l++)
+                if (bank->active >> l & 1u) voice[l]->mod = nullptr;
         for (unsigned f = 0; f < n && bank->active; f++) {
+            if (p->mod_frames)
+                for (unsigned l = 0; l < MA_LANES; l++)
+                    if (bank->active >> l & 1u) voice[l]->mod = &p->mod_run[f];
             ma_lanes_tick(bank, voice, detune, p->run_out[b][f]);
             for (unsigned l = 0; l < MA_LANES; l++) {
                 if (!(bank->active >> l & 1u)) continue;
@@ -455,8 +474,11 @@ static unsigned plan_parts(ma_voice_pool *p, unsigned parts) {
 
 static ma_frame pool_tick(ma_voice_pool *p) {
     bool finite;
+    /* RK3b: the bus steps this frame before the voices read it. */
+    p->mod_frames = p->rack ? ma_rack_voice_ahead(p->rack, 1, p->mod_run) : 0;
     ma_frame x = pool_front(p, -1, &finite);
     if (finite && p->rack) x = ma_rack_tick(p->rack, x);
+    else if (p->rack) ma_rack_skip(p->rack);
     return pool_back(p, x, finite);
 }
 
@@ -492,11 +514,18 @@ void ma_voice_pool_render_parallel(ma_voice_pool *p, ma_frame *frames, size_t co
      * voices, so this is the per-frame result bit for bit (test/ma_rack.c,
      * test/ma_pool_parallel.c). */
     bool skip[MA_POOL_RUN];
-    for (size_t at = 0; at < count; at += MA_POOL_RUN) {
+    for (size_t at = 0; at < count;) {
         size_t n = count - at < MA_POOL_RUN ? count - at : MA_POOL_RUN;
+        /* RK3b: the bus steps the run ahead for the voices, or one frame
+         * when a route into them hears the follower. */
+        unsigned ahead = p->rack ? ma_rack_voice_ahead(p->rack, (unsigned)n, p->mod_run) : 0;
+        if (ahead) n = ahead;
+        p->mod_frames = ahead;
         p->run_frames = (uint16_t)n;
         for (unsigned i = 0; i < p->config.limit; i++) p->run_sleep[i] = -1;
-        unsigned want = executor && executor->run && executor->parts > 1 ? executor->parts : 1;
+        /* A run of one frame stays on this thread: waking the others would
+         * cost more than it saves. */
+        unsigned want = executor && executor->run && executor->parts > 1 && n > 1 ? executor->parts : 1;
         unsigned parts = plan_parts(p, want);
         if (parts > 1) executor->run(executor->context, run_banks, p, parts);
         else run_banks(p, 0);
@@ -507,6 +536,7 @@ void ma_voice_pool_render_parallel(ma_voice_pool *p, ma_frame *frames, size_t co
         }
         if (p->rack) ma_rack_process(p->rack, frames + at, skip, n, true);
         for (size_t i = 0; i < n; i++) frames[at + i] = pool_back(p, frames[at + i], !skip[i]);
+        at += n;
     }
     for (unsigned b = 0; b < banks; b++)
         for (unsigned l = 0; l < MA_LANES; l++)

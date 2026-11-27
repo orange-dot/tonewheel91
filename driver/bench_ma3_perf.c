@@ -53,7 +53,7 @@ static bool analog_mode(void) {
     if(!strcmp(s,"1")) return true;
     fputs("Invalid MA3_PERF_ANALOG\n",stderr); exit(2);
 }
-/* MA3_PERF_RACK=none|empty|eq8|eq64|rk2 (default none): the insert rack
+/* MA3_PERF_RACK=none|empty|eq8|eq64|rk2|rk3idle|rk3|rk3b|rk3bf (default none): the insert rack
  * attached to the pool. empty = attached with no blocks; eq8 = eight EQ
  * blocks of four active bands (low cut, low shelf, bell, high shelf: the RK1
  * shape); eq64 = eight EQ blocks of eight active bands (docs/ma-rack-plan.md,
@@ -61,7 +61,10 @@ static bool analog_mode(void) {
  * delay, each at its initial settings (docs/ma-rack-rk2.md); rk3idle = the
  * rk2 blocks with every source of the modulation bus on and no route; rk3 =
  * the same with eight routes at work into the three blocks
- * (docs/ma-rack-rk3.md). */
+ * (docs/ma-rack-rk3.md); rk3b = the rk2 blocks with eight routes at work
+ * into the voices from both LFOs, the note envelope and two knobs; rk3bf
+ * = the same with one of them from the follower, so the voices run one
+ * frame at a time (docs/ma-rack-rk3b.md). */
 static ma_rack bench_rack;
 static int rack_mode(void) {
     const char *s=getenv("MA3_PERF_RACK");
@@ -72,6 +75,8 @@ static int rack_mode(void) {
     if(!strcmp(s,"rk2")) return 4;
     if(!strcmp(s,"rk3idle")) return 5;
     if(!strcmp(s,"rk3")) return 6;
+    if(!strcmp(s,"rk3b")) return 7;
+    if(!strcmp(s,"rk3bf")) return 8;
     fputs("Invalid MA3_PERF_RACK\n",stderr); exit(2);
 }
 /* The effect arm's chorus and reverb are two more blocks of that rack
@@ -101,6 +106,16 @@ static void attach_rack(unsigned arm) {
             for(unsigned j=0;j<8;j++) spec.mod.route[j]=ROUTES[j];
             spec.mod.unit[MA_MOD_UNIT_LFO2].param[MA_LFO_SHAPE]=MA_LFO_RANDOM;
         }
+        if(mode>=7) {
+            static const ma_mod_route VOICE[8]={
+                {MA_MOD_ID_VOICE,MA_MOD_LFO1,MA_VT_CUTOFF_HZ,.1f},{MA_MOD_ID_VOICE,MA_MOD_LFO2,MA_VT_RESONANCE,.2f},
+                {MA_MOD_ID_VOICE,MA_MOD_NOTEENV,MA_VT_FILTER_DRIVE,.3f},{MA_MOD_ID_VOICE,MA_MOD_LFO1,MA_VT_VCO1_PULSE_WIDTH,.2f},
+                {MA_MOD_ID_VOICE,MA_MOD_KNOB1,MA_VT_VCO2_LEVEL,-.2f},{MA_MOD_ID_VOICE,MA_MOD_LFO2,MA_VT_NOISE,.05f},
+                {MA_MOD_ID_VOICE,MA_MOD_KNOB2,MA_VT_MOZAIK_MIX,.1f},{MA_MOD_ID_VOICE,MA_MOD_LFO1,MA_VT_WIDTH,-.2f}};
+            for(unsigned j=0;j<8;j++) spec.mod.route[j]=VOICE[j];
+            spec.mod.unit[MA_MOD_UNIT_LFO2].param[MA_LFO_SHAPE]=MA_LFO_RANDOM;
+            if(mode==8) spec.mod.route[5].source=MA_MOD_FOLLOW;
+        }
     } else if(mode>=2)
         for(unsigned i=0;i<MA_RACK_SLOTS;i++) {
             ma_rack_slot_init(&spec.slot[i],MA_RACK_EQ,i+1);
@@ -119,7 +134,7 @@ static void attach_rack(unsigned arm) {
         fputs("MA3_PERF_RACK leaves no slot for the effect arm\n",stderr); exit(1);
     }
     ma_rack_settle(&bench_rack); /* in place, past the fades */
-    if(mode==6) { ma_rack_set_knob(&bench_rack,0,.5f); ma_rack_set_knob(&bench_rack,1,.5f); }
+    if(mode>=6) { ma_rack_set_knob(&bench_rack,0,.5f); ma_rack_set_knob(&bench_rack,1,.5f); }
     ma_voice_pool_attach_rack(&pool,&bench_rack);
 }
 static int pmu_event(uint64_t config,int group) {
@@ -313,7 +328,7 @@ static uint64_t run_case(const char *patch_name,const ma_patch *patch,unsigned b
 }
 int main(int argc,char **argv) {
     if(argc!=2||(strcmp(argv[1],"--run")&&strcmp(argv[1],"--list")&&strcmp(argv[1],"--overhead"))) {
-        puts("Usage: bench_ma3_perf --run|--list|--overhead\nRun alone under taskset -c N. Filters: MA3_PERF_PATCH, _BCS, _LIMIT, _FRAMES, _SCENARIO, _ARM.\nOptional measured block CSV: MA3_PERF_RAW. Run label: MA3_PERF_RUN_ID.\nHardware counters: MA3_PERF_PMU=auto|required|off (default auto).\nPool engine: MA3_PERF_ENGINE=auto|scalar (default auto).\nInsert rack: MA3_PERF_RACK=none|empty|eq8|eq64|rk2|rk3idle|rk3 (default none).\nCircuit-derived oscillators: MA3_PERF_ANALOG=0|1 (default 0).");
+        puts("Usage: bench_ma3_perf --run|--list|--overhead\nRun alone under taskset -c N. Filters: MA3_PERF_PATCH, _BCS, _LIMIT, _FRAMES, _SCENARIO, _ARM.\nOptional measured block CSV: MA3_PERF_RAW. Run label: MA3_PERF_RUN_ID.\nHardware counters: MA3_PERF_PMU=auto|required|off (default auto).\nPool engine: MA3_PERF_ENGINE=auto|scalar (default auto).\nInsert rack: MA3_PERF_RACK=none|empty|eq8|eq64|rk2|rk3idle|rk3|rk3b|rk3bf (default none).\nCircuit-derived oscillators: MA3_PERF_ANALOG=0|1 (default 0).");
         return argc==1?0:1;
     }
     unsigned warmup=env_u("MA3_PERF_WARMUP",DEFAULT_WARMUP),blocks=env_u("MA3_PERF_BLOCKS",DEFAULT_BLOCKS);

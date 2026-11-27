@@ -992,6 +992,9 @@ static int smoke(pb_app *a) {
     rack->mod.route[2] = (ma_mod_route){ 2, MA_MOD_NOTEENV, MA_MOD_PARAM_MIX, -.5f };
     rack->mod.route[3] = (ma_mod_route){ MA_MOD_ID_LFO1, MA_MOD_KNOB1, MA_LFO_RATE_HZ, .3f };
     rack->mod.route[4] = (ma_mod_route){ 2, MA_MOD_GRAVITACIJA, MA_UTILITY_PAN, .5f };
+    /* RK3b: and into the voice, so the module bars draw their bands. */
+    rack->mod.route[5] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_LFO2, MA_VT_CUTOFF_HZ, -.1f };
+    rack->mod.route[6] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_KNOB2, MA_VT_RASTER_POSITION, .3f };
     a->rack_selected = 0;
     ma_rack_spec rack_start = *rack;
     if (!ma_rack_spec_valid(rack)) {

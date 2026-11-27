@@ -52,8 +52,25 @@ bool pb_field_control(pb_app *a, struct nk_context *ctx, const char *name, bool 
         m.mod_lo = value;
         m.mod_hi = fmin(1, value + p->bcs_amount * .25);
     }
+    /* RK3b: the range the rack bus's routes move the control over, joined
+     * with the band above, and its live value from the audio; with a source
+     * armed, a click routes it. */
+    int target = ma_voice_target_by_key(name);
+    bool assigned = false;
+    if (target >= 0) {
+        ma_rack_param_info info;
+        (void)ma_voice_target_info((ma_voice_target)target, &info);
+        pb_marks bus = pb_mod_marks(a, MA_MOD_ID_VOICE, (unsigned)target, &info, value);
+        if (!isnan(bus.mod_lo)) {
+            m.mod_lo = isnan(m.mod_lo) ? bus.mod_lo : fmin(m.mod_lo, bus.mod_lo);
+            m.mod_hi = isnan(m.mod_hi) ? bus.mod_hi : fmax(m.mod_hi, bus.mod_hi);
+        }
+        if (!isnan(bus.effective)) m.effective = bus.effective;
+        assigned = pb_mod_assign(a, ctx, MA_MOD_ID_VOICE, (unsigned)target, v.display->label);
+    }
     bool changed = fader ? pb_fader(&a->ui, ctx, index, v.display->module, v.display->label, &value, &s, &m)
                          : pb_bar(&a->ui, ctx, index, v.display->module, v.display->label, &value, &s, &m);
+    if (assigned || a->mod_arm != MA_MOD_NONE) changed = false;
     if (changed) {
         if (a->ui.begin) {
             pb_begin_edit(a, name);

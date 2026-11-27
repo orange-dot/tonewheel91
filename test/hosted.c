@@ -757,7 +757,7 @@ static void test_ma_patch_rack(void) {
           "the modulation bus did not round-trip: line %u %s", error.line, error.message);
     struct { const char *from, *to, *why; } bad10[] = {
         { "mamutanalog_patch=10", "mamutanalog_patch=9", "version 10" },
-        { "mamutanalog_patch=10", "mamutanalog_patch=11", "invalid or duplicate version" },
+        { "mamutanalog_patch=10", "mamutanalog_patch=12", "invalid or duplicate version" },
         { "mod.lfo1.shape=hold", "mod.lfo1.shape=sawtooth", "unknown modulation value name" },
         { "mod.lfo1.sync=4/1", "mod.lfo1.sync=16/1", "unknown modulation value name" },
         { "mod.lfo1.rate_hz=0.370000005", "mod.lfo1.rate_hz=41", "domain" },
@@ -806,6 +806,43 @@ static void test_ma_patch_rack(void) {
     if (lost) fclose(lost);
     CHECK(ma_rack_spec_prune_routes(&orphan.rack) == 1 && patch_text(&orphan, mod_text, sizeof mod_text)
           && !strstr(mod_text, "mod.route.4."), "a pruned rack writes without the route");
+    /* RK3b: a route into the voice is version 11, named by the patch field;
+     * version 10 refuses it. */
+    ma_patch_document voiced = mod;
+    voiced.rack.mod.route[5] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_LFO1, MA_VT_CUTOFF_HZ, -.15f };
+    voiced.rack.mod.route[6] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_SWARM, MA_VT_FORMANT_VOWEL, .5f };
+    back = (ma_patch_document){ 0 };
+    CHECK(ma_rack_spec_valid(&voiced.rack) && patch_text(&voiced, mod_text, sizeof mod_text)
+          && !strncmp(mod_text, "mamutanalog_patch=11\n", 21)
+          && strstr(mod_text, "mod.route.6.source=lfo1\nmod.route.6.target=voice\nmod.route.6.param=filter.cutoff_hz\n")
+          && strstr(mod_text, "mod.route.7.target=voice\nmod.route.7.param=glas.formant_vowel\n")
+          && read_patch_text(mod_text, &back, &error) && !memcmp(&back.rack, &voiced.rack, sizeof voiced.rack),
+          "a route into the voice did not round-trip as version 11: line %u %s", error.line, error.message);
+    struct { const char *from, *to, *why; } bad11[] = {
+        { "mamutanalog_patch=11", "mamutanalog_patch=10", "version 11" },
+        { "mod.route.6.param=filter.cutoff_hz", "mod.route.6.param=filter.cutoff", "unknown parameter" },
+        { "mod.route.6.param=filter.cutoff_hz", "mod.route.6.param=vco2.interval", "unknown parameter" },
+        { "mod.route.6.param=filter.cutoff_hz", "mod.route.6.param=amp.attack_ms", "unknown parameter" },
+    };
+    for (size_t i = 0; i < sizeof bad11 / sizeof *bad11; i++) {
+        memcpy(mod_edited, mod_text, sizeof mod_text);
+        ma_patch_document doc = { 0 };
+        error = (ma_patch_error){ 0 };
+        bool edited_ok = edit_text(mod_edited, sizeof mod_edited, bad11[i].from, bad11[i].to);
+        CHECK(edited_ok && !read_patch_text(mod_edited, &doc, &error) && strstr(error.message, bad11[i].why),
+              "RK3b case %zu (%s) gave \"%s\"", i, bad11[i].why, error.message);
+    }
+    for (unsigned t = 0; t < MA_VOICE_TARGET_COUNT; t++) {
+        const char *key = ma_voice_target_key((ma_voice_target)t);
+        size_t index = 0;
+        ma_patch_field_info info = { 0 };
+        while (ma_patch_field_info_at(index, &info) && strcmp(info.name, key ? key : "")) index++;
+        ma_rack_param_info range = { 0 };
+        CHECK(key && ma_voice_target_by_key(key) == (int)t && ma_patch_field_info_at(index, &info)
+              && ma_voice_target_info((ma_voice_target)t, &range)
+              && range.minimum == (float)info.minimum && range.maximum == (float)info.maximum,
+              "voice target %u (%s) is a patch field with the field's range", t, key ? key : "?");
+    }
     /* The fullest bus on the longest rack still fits the writer's buffer. */
     char names[2][32];
     CHECK(ma_mod_route_names(&mod.rack, &mod.rack.mod.route[0], names[0], sizeof names[0], names[1], sizeof names[1])

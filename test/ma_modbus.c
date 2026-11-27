@@ -1036,6 +1036,241 @@ static void test_sweeps(void) {
     }
 }
 
+
+/* --- RK3b: routes into the voice -------------------------------------------- */
+
+/* A patch with every stage at work, so that every voice target has
+ * something to move. */
+static ma_patch busy_patch(void) {
+    ma_patch p = ma_patch_tepih;
+    p.vco1.tri_sine_level = .2f;
+    p.vco2.tri_saw_level = .2f;
+    p.vco1.sine_level = .1f;
+    p.vco2.pulse_level = .2f;
+    p.sync_amount = .3f;
+    p.sync_softness = .4f;
+    p.crossmod_amount = .1f;
+    p.noise_level = .05f;
+    p.raster_mix = .3f;
+    p.raster_position = .4f;
+    p.raster_warp = .3f;
+    p.bcs_amount = .2f;
+    p.bcs_regime = .4f;
+    p.mozaik_mix = .3f;
+    p.mixer_pressure = .3f;
+    p.formant_mix = .3f;
+    p.formant_vowel = .4f;
+    p.grain_mix = .2f;
+    p.body_drive = .3f;
+    p.width = .5f;
+    return p;
+}
+
+/* The patch field a target is, for the referee (or nullptr: the cutoff,
+ * which moves in octaves). */
+static float *field(ma_patch *p, ma_voice_target t) {
+    ma_vco_controls *v = t <= MA_VT_VCO1_TRI_SAW ? &p->vco1 : &p->vco2;
+    switch (t) {
+    case MA_VT_VCO1_SAW: case MA_VT_VCO2_SAW: return &v->saw_level;
+    case MA_VT_VCO1_PULSE: case MA_VT_VCO2_PULSE: return &v->pulse_level;
+    case MA_VT_VCO1_TRIANGLE: case MA_VT_VCO2_TRIANGLE: return &v->triangle_level;
+    case MA_VT_VCO1_SINE: case MA_VT_VCO2_SINE: return &v->sine_level;
+    case MA_VT_VCO1_PULSE_WIDTH: case MA_VT_VCO2_PULSE_WIDTH: return &v->pulse_width;
+    case MA_VT_VCO1_TRI_SINE: case MA_VT_VCO2_TRI_SINE: return &v->tri_sine_level;
+    case MA_VT_VCO1_TRI_SAW: case MA_VT_VCO2_TRI_SAW: return &v->tri_saw_level;
+    case MA_VT_VCO2_LEVEL: return &p->vco2_level;
+    case MA_VT_VCO2_FINE_CENTS: return &p->vco2_fine_cents;
+    case MA_VT_SYNC: return &p->sync_amount;
+    case MA_VT_SYNC_SOFTNESS: return &p->sync_softness;
+    case MA_VT_CROSSMOD: return &p->crossmod_amount;
+    case MA_VT_NOISE: return &p->noise_level;
+    case MA_VT_RASTER_MIX: return &p->raster_mix;
+    case MA_VT_RASTER_POSITION: return &p->raster_position;
+    case MA_VT_RASTER_WARP: return &p->raster_warp;
+    case MA_VT_BCS_AMOUNT: return &p->bcs_amount;
+    case MA_VT_BCS_REGIME: return &p->bcs_regime;
+    case MA_VT_MOZAIK_MIX: return &p->mozaik_mix;
+    case MA_VT_MOZAIK_SLOPE: return &p->mozaik_slope;
+    case MA_VT_MOZAIK_CONTRAST: return &p->mozaik_contrast;
+    case MA_VT_MOZAIK_DRIFT: return &p->mozaik_drift;
+    case MA_VT_MIXER_PRESSURE: return &p->mixer_pressure;
+    case MA_VT_RESONANCE: return &p->filter_resonance;
+    case MA_VT_FILTER_DRIVE: return &p->filter_drive;
+    case MA_VT_ENV_AMOUNT: return &p->filter_env_amount;
+    case MA_VT_KEYTRACK: return &p->filter_keytrack;
+    case MA_VT_FORMANT_MIX: return &p->formant_mix;
+    case MA_VT_FORMANT_VOWEL: return &p->formant_vowel;
+    case MA_VT_FORMANT_SHIFT: return &p->formant_shift;
+    case MA_VT_GRAIN_MIX: return &p->grain_mix;
+    case MA_VT_BODY_DRIVE: return &p->body_drive;
+    case MA_VT_WIDTH: return &p->width;
+    default: return nullptr;
+    }
+}
+
+/* The targets whose smoother target is the patch field itself (no identity
+ * delta and no other law between them): for these a route from a knob at 1
+ * is the same as moving the field by the route's share, bit for bit. */
+static bool plain(ma_voice_target t) {
+    switch (t) {
+    case MA_VT_SYNC: case MA_VT_CROSSMOD: case MA_VT_MOZAIK_MIX: case MA_VT_MOZAIK_CONTRAST:
+    case MA_VT_MOZAIK_DRIFT: case MA_VT_CUTOFF_HZ: case MA_VT_RESONANCE: case MA_VT_FILTER_DRIVE:
+    case MA_VT_ENV_AMOUNT: case MA_VT_KEYTRACK: case MA_VT_BODY_DRIVE: case MA_VT_WIDTH:
+    case MA_VT_MOZAIK_SLOPE:       /* snapped to detents after the offset */
+        return false;
+    default:
+        return true;
+    }
+}
+
+/* The chord through a pool whose rack holds `spec`, with knob 1 at `knob`
+ * from the start; block size `block`, mode as render_pool. */
+static uint64_t render_voice(const ma_patch *patch, const ma_rack_spec *spec, float knob, int mode, size_t block,
+                             unsigned frames_n) {
+    ma_voice_pool_config config = ma_voice_pool_default_config;
+    config.limit = 8;
+    config.engine = mode == 1 ? MA_POOL_ENGINE_SCALAR : MA_POOL_ENGINE_AUTO;
+    if (!ma_voice_pool_init(&pool, 48000, &config, patch)) return 0;
+    ma_rack_init(&rack, 48000);
+    ma_rack_set_knob(&rack, 0, knob);
+    if (!ma_rack_apply(&rack, spec)) return 0;
+    ma_rack_settle(&rack);
+    ma_voice_pool_attach_rack(&pool, &rack);
+    static const uint8_t chord[] = { 48, 55, 60, 64 };
+    for (unsigned i = 0; i < sizeof chord; i++) (void)ma_voice_pool_note_on(&pool, 0, chord[i], 100);
+    for (size_t at = 0; at < frames_n;) {
+        size_t n = frames_n - at < block ? frames_n - at : block;
+        if (at < frames_n / 2 && at + n > frames_n / 2) n = frames_n / 2 - at;   /* split at the release */
+        if (at == frames_n / 2)
+            for (unsigned i = 0; i < sizeof chord; i++) (void)ma_voice_pool_note_off(&pool, 0, chord[i], 64);
+        if (mode == 2)
+            for (size_t i = 0; i < n; i++) frames[at + i] = ma_voice_pool_tick(&pool);
+        else
+            ma_voice_pool_render(&pool, frames + at, n);
+        at += n;
+    }
+    return hash_frames(frames, frames_n, 0);
+}
+
+static ma_rack_spec voice_route(ma_mod_source source, ma_voice_target target, float depth) {
+    ma_rack_spec s = { 0 };
+    route(&s, 0, source, MA_MOD_ID_VOICE, target, depth);
+    return s;
+}
+
+static void test_voice_bypass(void) {
+    static const ma_patch *const patches[] = { &ma_patch_tepih, &ma_patch_lead, &ma_patch_granica };
+    ma_patch busy = busy_patch();
+    ma_rack_spec chain = working_chain(), none = { 0 };
+    for (unsigned p = 0; p < 4; p++) {
+        const ma_patch *patch = p < 3 ? patches[p] : &busy;
+        for (int mode = 0; mode < 3; mode++) {
+            uint64_t dry = render_voice(patch, &none, 0, mode, BLOCK, POOL_FRAMES);
+            uint64_t wet = render_voice(patch, &chain, 0, mode, BLOCK, POOL_FRAMES);
+            /* Every voice target routed at depth 0, and from a knob at 0. */
+            ma_rack_spec zero = none, rest = chain;
+            unit(&zero, MA_MOD_UNIT_LFO1);
+            unit(&rest, MA_MOD_UNIT_LFO1);
+            for (unsigned j = 0; j < MA_MOD_ROUTES; j++) {
+                route(&zero, j, j & 1 ? MA_MOD_KNOB1 : MA_MOD_LFO1, MA_MOD_ID_VOICE, (j * 5) % MA_VOICE_TARGET_COUNT,
+                      j & 1 ? .5f : 0);
+                route(&rest, j, j & 1 ? MA_MOD_KNOB1 : MA_MOD_LFO1, MA_MOD_ID_VOICE, (j * 7) % MA_VOICE_TARGET_COUNT,
+                      j & 1 ? -.5f : 0);
+            }
+            CHECK(ma_rack_spec_valid(&zero) && ma_rack_spec_valid(&rest), "the zero specs are valid");
+            CHECK(dry && render_voice(patch, &zero, 0, mode, BLOCK, POOL_FRAMES) == dry,
+                  "patch %u mode %d: voice routes at depth 0 or from a knob at 0 change nothing", p, mode);
+            CHECK(render_voice(patch, &rest, 0, mode, BLOCK, POOL_FRAMES) == wet,
+                  "patch %u mode %d: the same beside a working chain", p, mode);
+        }
+    }
+}
+
+static void test_voice_engines(void) {
+    /* Vector, scalar and per-frame render, and block sizes 1, 17, 128 and
+     * 1000, agree with routes into the voice at work: from an LFO and the
+     * note envelope (the bus runs ahead) and from the follower (one frame
+     * at a time). */
+    ma_patch busy = busy_patch();
+    for (int follow = 0; follow < 2; follow++) {
+        ma_rack_spec s = working_chain();
+        unit(&s, MA_MOD_UNIT_LFO1);
+        unit(&s, MA_MOD_UNIT_NOTEENV);
+        unit(&s, MA_MOD_UNIT_FOLLOW);
+        s.mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_RATE_HZ] = 3;
+        route(&s, 0, MA_MOD_LFO1, MA_MOD_ID_VOICE, MA_VT_CUTOFF_HZ, .15f);
+        route(&s, 1, MA_MOD_NOTEENV, MA_MOD_ID_VOICE, MA_VT_RASTER_POSITION, .4f);
+        route(&s, 2, MA_MOD_LFO1, MA_MOD_ID_VOICE, MA_VT_FORMANT_VOWEL, .3f);
+        route(&s, 3, MA_MOD_KNOB1, MA_MOD_ID_VOICE, MA_VT_WIDTH, -.3f);
+        route(&s, 4, MA_MOD_LFO1, 2, MA_SATURATOR_DRIVE, .3f);          /* and one into the rack */
+        if (follow) route(&s, 5, MA_MOD_FOLLOW, MA_MOD_ID_VOICE, MA_VT_VCO1_PULSE_WIDTH, .5f);
+        CHECK(ma_rack_spec_valid(&s), "the engine spec is valid");
+        uint64_t want = render_voice(&busy, &s, .5f, 0, BLOCK, POOL_FRAMES);
+        CHECK(render_voice(&busy, &s, .5f, 1, BLOCK, POOL_FRAMES) == want, "follow %d: scalar engine", follow);
+        CHECK(render_voice(&busy, &s, .5f, 2, BLOCK, POOL_FRAMES) == want, "follow %d: per-frame tick", follow);
+        static const size_t BLOCKS[] = { 1, 17, 1000 };
+        for (unsigned k = 0; k < 3; k++)
+            CHECK(render_voice(&busy, &s, .5f, 0, BLOCKS[k], 12000) == render_voice(&busy, &s, .5f, 1, 128, 12000),
+                  "follow %d: block size %zu", follow, BLOCKS[k]);
+        printf("  voice routes%s: %016llx\n", follow ? " with the follower" : "", (unsigned long long)want);
+    }
+}
+
+static void test_voice_targets(void) {
+    /* Every target: a knob at 1 through a route of depth d (d of its range)
+     * moves the sound; where the target's smoother target is the patch field
+     * itself, it equals the patch with the field moved by d of its range,
+     * bit for bit, on both engines. */
+    ma_patch busy = busy_patch();
+    uint64_t base = render_voice(&busy, &(ma_rack_spec){ 0 }, 1, 0, BLOCK, 24000);
+    unsigned moved = 0, exact = 0, plain_count = 0;
+    for (unsigned t = 0; t < MA_VOICE_TARGET_COUNT; t++) {
+        ma_rack_param_info info;
+        CHECK(ma_voice_target_info((ma_voice_target)t, &info), "target %u has a range", t);
+        float *f = field(&busy, (ma_voice_target)t);
+        float now = f ? *f : busy.filter_cutoff_hz;
+        float d = info.curve == MA_RACK_LOG ? -.1f : now + .2f * (info.maximum - info.minimum) <= info.maximum ? .2f : -.2f;
+        ma_rack_spec s = voice_route(MA_MOD_KNOB1, (ma_voice_target)t, d);
+        uint64_t routed = render_voice(&busy, &s, 1, 0, BLOCK, 24000);
+        CHECK(routed && routed != base, "target %u moves the sound", t);
+        CHECK(render_voice(&busy, &s, 1, 1, BLOCK, 24000) == routed, "target %u: both engines agree", t);
+        moved += routed != base;
+        if (!f || !plain((ma_voice_target)t)) continue;
+        plain_count++;
+        ma_patch edited = busy;
+        *field(&edited, (ma_voice_target)t) = now + d * (info.maximum - info.minimum);
+        uint64_t authored = render_voice(&edited, &(ma_rack_spec){ 0 }, 1, 0, BLOCK, 24000);
+        CHECK(authored == routed, "target %u: a route equals the field moved by its share", t);
+        exact += authored == routed;
+    }
+    CHECK(moved == MA_VOICE_TARGET_COUNT, "%u of %d targets move the sound", moved, MA_VOICE_TARGET_COUNT);
+    printf("  voice targets: %u move the sound, %u of %u plain ones equal the edited patch\n", moved, exact,
+           plain_count);
+    /* A route brings Glas in from a patch without it, as the patch with the
+     * mix would; and the cutoff moves the voice's effective cutoff by the
+     * route's octaves. */
+    ma_patch dry = ma_patch_tepih, sung = ma_patch_tepih;
+    sung.formant_mix = .25f;
+    ma_rack_spec glas = voice_route(MA_MOD_KNOB1, MA_VT_FORMANT_MIX, .25f);
+    CHECK(render_voice(&dry, &glas, 1, 0, BLOCK, 24000) == render_voice(&sung, &(ma_rack_spec){ 0 }, 1, 0, BLOCK, 24000),
+          "a route into the formant mix brings Glas in as the patch does");
+    CHECK(render_voice(&dry, &glas, 1, 1, BLOCK, 24000) == render_voice(&sung, &(ma_rack_spec){ 0 }, 1, 1, BLOCK, 24000),
+          "the same on the scalar engine");
+    ma_rack_spec down = voice_route(MA_MOD_KNOB1, MA_VT_CUTOFF_HZ, -.1f);
+    (void)render_voice(&dry, &(ma_rack_spec){ 0 }, 1, 2, BLOCK, 4800);
+    float open = pool.slot[0].voice.filter_cutoff_effective_hz;
+    (void)render_voice(&dry, &down, 1, 2, BLOCK, 4800);
+    float closed = pool.slot[0].voice.filter_cutoff_effective_hz;
+    double octaves = log2((double)open / closed);
+    CHECK(fabs(octaves - .996578) < .02, "the cutoff moves by a tenth of its 9.97 octaves: %.4f", octaves);
+    /* The validity rules: any source, any target, a param past the targets
+     * refused, and the file names (ma_patch_file.c) round-trip in hosted.c. */
+    ma_rack_spec lfo = voice_route(MA_MOD_LFO1, MA_VT_NOISE, .5f), past = voice_route(MA_MOD_KNOB1, MA_VOICE_TARGET_COUNT, .5f);
+    CHECK(!ma_rack_spec_valid(&lfo), "an LFO that is off cannot drive the voice");
+    unit(&lfo, MA_MOD_UNIT_LFO1);
+    CHECK(ma_rack_spec_valid(&lfo) && !ma_rack_spec_valid(&past), "an LFO drives the voice; a target past the list is refused");
+}
+
 int main(void) {
     test_bypass();
     test_lfo();
@@ -1050,6 +1285,9 @@ int main(void) {
     test_validation();
     test_parity();
     test_sweeps();
+    test_voice_bypass();
+    test_voice_engines();
+    test_voice_targets();
     printf("  sizes: rack %zu, bus %zu, spec %zu bytes\n", sizeof(ma_rack), sizeof(ma_modbus), sizeof(ma_rack_spec));
     printf("ma modbus: %u checks, %u failures\n", checks, failures);
     return failures != 0;

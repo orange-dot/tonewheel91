@@ -229,6 +229,44 @@ static const char *const LFO_SYNC_NAMES[MA_LFO_SYNC_COUNT] = {
     [MA_LFO_SYNC_8] = "8/1",
 };
 static const char *const NOTEENV_MODE_NAMES[2] = { "retrigger", "legato" };
+/* RK3b: a voice target is named by its patch field (version 11). */
+static const char *const VOICE_TARGET_KEYS[MA_VOICE_TARGET_COUNT] = {
+    [MA_VT_VCO1_SAW] = "vco1.saw", [MA_VT_VCO1_PULSE] = "vco1.pulse", [MA_VT_VCO1_TRIANGLE] = "vco1.triangle",
+    [MA_VT_VCO1_SINE] = "vco1.sine", [MA_VT_VCO1_PULSE_WIDTH] = "vco1.pulse_width",
+    [MA_VT_VCO1_TRI_SINE] = "vco1.tri_sine", [MA_VT_VCO1_TRI_SAW] = "vco1.tri_saw",
+    [MA_VT_VCO2_SAW] = "vco2.saw", [MA_VT_VCO2_PULSE] = "vco2.pulse", [MA_VT_VCO2_TRIANGLE] = "vco2.triangle",
+    [MA_VT_VCO2_SINE] = "vco2.sine", [MA_VT_VCO2_PULSE_WIDTH] = "vco2.pulse_width",
+    [MA_VT_VCO2_TRI_SINE] = "vco2.tri_sine", [MA_VT_VCO2_TRI_SAW] = "vco2.tri_saw",
+    [MA_VT_VCO2_LEVEL] = "vco2.level", [MA_VT_VCO2_FINE_CENTS] = "vco2.fine_cents",
+    [MA_VT_SYNC] = "source.sync", [MA_VT_SYNC_SOFTNESS] = "source.sync_softness",
+    [MA_VT_CROSSMOD] = "source.crossmod", [MA_VT_NOISE] = "source.noise",
+    [MA_VT_RASTER_MIX] = "raster.mix", [MA_VT_RASTER_POSITION] = "raster.position", [MA_VT_RASTER_WARP] = "raster.warp",
+    [MA_VT_BCS_AMOUNT] = "bcs.amount", [MA_VT_BCS_REGIME] = "bcs.regime",
+    [MA_VT_MOZAIK_MIX] = "mozaik.mix", [MA_VT_MOZAIK_SLOPE] = "mozaik.slope",
+    [MA_VT_MOZAIK_CONTRAST] = "mozaik.contrast", [MA_VT_MOZAIK_DRIFT] = "mozaik.drift",
+    [MA_VT_MIXER_PRESSURE] = "filter.mixer_pressure", [MA_VT_CUTOFF_HZ] = "filter.cutoff_hz",
+    [MA_VT_RESONANCE] = "filter.resonance", [MA_VT_FILTER_DRIVE] = "filter.drive",
+    [MA_VT_ENV_AMOUNT] = "filter.env_amount", [MA_VT_KEYTRACK] = "filter.keytrack",
+    [MA_VT_FORMANT_MIX] = "glas.formant_mix", [MA_VT_FORMANT_VOWEL] = "glas.formant_vowel",
+    [MA_VT_FORMANT_SHIFT] = "glas.formant_shift", [MA_VT_GRAIN_MIX] = "glas.grain_mix",
+    [MA_VT_BODY_DRIVE] = "output.body_drive", [MA_VT_WIDTH] = "output.width",
+};
+
+const char *ma_voice_target_key(ma_voice_target target) {
+    return target < MA_VOICE_TARGET_COUNT ? VOICE_TARGET_KEYS[target] : nullptr;
+}
+
+int ma_voice_target_by_key(const char *key) {
+    for (unsigned t = 0; key && t < MA_VOICE_TARGET_COUNT; t++)
+        if (!strcmp(key, VOICE_TARGET_KEYS[t])) return (int)t;
+    return -1;
+}
+
+bool ma_rack_spec_voiced(const ma_rack_spec *rack) {
+    for (unsigned j = 0; rack && j < MA_MOD_ROUTES; j++)
+        if (rack->mod.route[j].source != MA_MOD_NONE && rack->mod.route[j].target == MA_MOD_ID_VOICE) return true;
+    return false;
+}
 /* "band.<b>.<field>", b 1-based, built once. */
 static_assert(MA_RACK_PARAMS <= 64, "the reader marks keys in a uint64_t");
 static char eq_names[MA_EQ_BANDS * MA_EQ_BAND_FIELDS][24];
@@ -320,7 +358,10 @@ bool ma_mod_route_names(const ma_rack_spec *rack, const ma_mod_route *route, cha
     if (!ma_mod_target_info(rack, route, &info)) return false;
     const char *name;
     int k;
-    if (unit_id(route->target)) {
+    if (route->target == MA_MOD_ID_VOICE) {
+        k = snprintf(target, target_size, "voice");
+        name = ma_voice_target_key((ma_voice_target)route->param);
+    } else if (unit_id(route->target)) {
         ma_mod_unit unit = (ma_mod_unit)(route->target - MA_MOD_ID_LFO1);
         k = snprintf(target, target_size, "%s", ma_mod_unit_name(unit));
         name = ma_mod_unit_param_name(unit, route->param);
@@ -405,6 +446,15 @@ static bool read_route_key(ma_rack_spec *rack, ma_rack_reader *reader, const cha
                 seen->target = true;
                 return true;
             }
+        if (!strcmp(text, "voice")) {
+            if (reader->unvoiced) {
+                *why = "routes into the voice require patch version 11 (wbpatch=5)";
+                return false;
+            }
+            route->target = MA_MOD_ID_VOICE;
+            seen->target = true;
+            return true;
+        }
         double id = 0;
         if (!host_parse_double(text, 1, 4294967295.0, &id) || id != (double)(uint32_t)id
             || !slot_of(rack, (uint32_t)id)) {
@@ -418,7 +468,14 @@ static bool read_route_key(ma_rack_spec *rack, ma_rack_reader *reader, const cha
     if (!strcmp(field, "param")) {
         if (seen->param) { *why = "duplicate modulation key"; return false; }
         if (!seen->target) { *why = "a route's target must come before its param"; return false; }
-        if (unit_id(route->target)) {
+        if (route->target == MA_MOD_ID_VOICE) {
+            int t = ma_voice_target_by_key(text);
+            if (t >= 0) {
+                route->param = (uint8_t)t;
+                seen->param = true;
+                return true;
+            }
+        } else if (unit_id(route->target)) {
             unsigned unit = route->target - MA_MOD_ID_LFO1;
             for (unsigned i = 0; i < ma_mod_unit_param_count((ma_mod_unit)unit); i++)
                 if (!strcmp(text, UNIT_PARAM_NAMES[unit][i])) {
@@ -771,7 +828,7 @@ bool ma_patch_read(FILE *file, ma_patch_document *document,
         }
         *separator++ = 0;
         if (!strcmp(line, "mamutanalog_patch")) {
-            static const char *const VERSIONS[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
+            static const char *const VERSIONS[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11" };
             version = 0;
             for (unsigned k = 0; !header && k < sizeof VERSIONS / sizeof *VERSIONS; k++)
                 if (!strcmp(separator, VERSIONS[k])) version = k + 1;
@@ -781,6 +838,7 @@ bool ma_patch_read(FILE *file, ma_patch_document *document,
             }
             rack.basic_only = version < 9;
             rack.unmodulated = version < 10;
+            rack.unvoiced = version < 11;
             header = true;
             continue;
         }
@@ -900,7 +958,8 @@ bool ma_patch_write(FILE *file, const ma_patch_document *document) {
     /* A rack with an RK2 kind is version 9, one whose modulation bus is in
      * use version 10; both carry every field. */
     bool wide = !ma_rack_spec_basic(&document->rack);
-    int version = ma_rack_spec_modulated(&document->rack) ? 10 : wide ? 9 : supplied ? 8 : shaped ? 7
+    int version = ma_rack_spec_voiced(&document->rack) ? 11 : ma_rack_spec_modulated(&document->rack) ? 10
+                : wide ? 9 : supplied ? 8 : shaped ? 7
                 : analog ? 6 : racked ? 5 : 4;
     size_t count = wide || supplied ? sizeof FIELDS / sizeof *FIELDS
                  : shaped ? SUPPLY_FIELD : analog ? SHAPER_FIRST_FIELD : VCO_FIRST_FIELD;

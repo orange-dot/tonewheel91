@@ -41,6 +41,13 @@ static bool unit_target(uint32_t target) { return target >= MA_MOD_ID_LFO1 && ta
 static void target_text(const ma_rack_spec *r, uint32_t target, unsigned param, char *text, size_t size) {
     char label[32] = "?";
     const char *unit = "";
+    if (target == MA_MOD_ID_VOICE) {
+        /* RK3b: "voice: Filter cutoff", from the Patchbench's field table. */
+        const pb_field *f = pb_field_find(ma_voice_target_key((ma_voice_target)param));
+        if (f) snprintf(text, size, "voice: %s %s", pb_module_name(f->module), f->label);
+        else snprintf(text, size, "voice: %s", ma_voice_target_key((ma_voice_target)param));
+        return;
+    }
     if (unit_target(target)) {
         const char *name = ma_mod_unit_param_name((ma_mod_unit)(target - MA_MOD_ID_LFO1), param);
         snprintf(label, sizeof label, "%s", name ? name : "?");
@@ -330,12 +337,13 @@ static void draw_controls(pb_app *a, struct nk_context *ctx) {
 
 /* The targets a route of `source` may take: every block's continuous values
  * and mix, and the units' settings RKD17 opens. */
+enum { TARGETS_MAX = MA_RACK_SLOTS * (MA_RACK_PARAMS + 1) + 16 + MA_VOICE_TARGET_COUNT };
 typedef struct {
     unsigned count;
-    uint32_t target[MA_RACK_SLOTS * (MA_RACK_PARAMS + 1) + 16];
-    uint8_t param[MA_RACK_SLOTS * (MA_RACK_PARAMS + 1) + 16];
-    char text[MA_RACK_SLOTS * (MA_RACK_PARAMS + 1) + 16][40];
-    const char *label[MA_RACK_SLOTS * (MA_RACK_PARAMS + 1) + 16];
+    uint32_t target[TARGETS_MAX];
+    uint8_t param[TARGETS_MAX];
+    char text[TARGETS_MAX][48];
+    const char *label[TARGETS_MAX];
 } target_list;
 
 static void list_targets(const ma_rack_spec *r, uint8_t source, target_list *l) {
@@ -360,6 +368,14 @@ static void list_targets(const ma_rack_spec *r, uint8_t source, target_list *l) 
             target_text(r, MA_MOD_ID_LFO1 + u, p, l->text[l->count], sizeof l->text[0]);
             l->count++;
         }
+    /* RK3b: the voice's controls, after the rack's. */
+    for (unsigned t = 0; t < MA_VOICE_TARGET_COUNT; t++) {
+        if (!fits(r, source, MA_MOD_ID_VOICE, t)) continue;
+        l->target[l->count] = MA_MOD_ID_VOICE;
+        l->param[l->count] = (uint8_t)t;
+        target_text(r, MA_MOD_ID_VOICE, t, l->text[l->count], sizeof l->text[0]);
+        l->count++;
+    }
     for (unsigned k = 0; k < l->count; k++) l->label[k] = l->text[k];
 }
 
@@ -503,8 +519,8 @@ void pb_draw_mod(pb_app *a, struct nk_context *ctx, struct nk_rect r) {
         nk_layout_row_dynamic(ctx, 6, 1);
         nk_spacing(ctx, 1);
         nk_layout_row_dynamic(ctx, 14, 1);
-        nk_label_colored(ctx, "Arm a source, then click a rack value (a block's", NK_TEXT_LEFT, t->dim);
-        nk_label_colored(ctx, "bars, its mix, an LFO's rate): that makes a route.", NK_TEXT_LEFT, t->dim);
+        nk_label_colored(ctx, "Arm a source, then click a value: a block's bars or", NK_TEXT_LEFT, t->dim);
+        nk_label_colored(ctx, "mix, an LFO's rate, or a module's control (the voice).", NK_TEXT_LEFT, t->dim);
         nk_label_colored(ctx, "A routed bar shows its range as a band underneath", NK_TEXT_LEFT, t->dim);
         nk_label_colored(ctx, "and, with audio on, its live value as a marker.", NK_TEXT_LEFT, t->dim);
         nk_group_end(ctx);

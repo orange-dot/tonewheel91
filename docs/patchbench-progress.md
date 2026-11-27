@@ -299,3 +299,22 @@ Gates: `make test-patchbench` (the RT test adds the bus through the
 mailbox, knob, wheel and pressure events per channel, the meters and the
 transport start) and the smoke, which now runs with every unit on and five
 routes and draws the MOD editor in both themes and sizes.
+
+## RK3b voice targets (2026-11-27)
+
+`docs/ma-rack-rk3b.md` has the bus into the voice. In the Patchbench:
+
+- **Module controls are targets** (RKD50). With a source armed, a click on
+  any module control (a VCO level, the cutoff, a Glas mix, the body's width)
+  makes a route into the voice at depth .25, or selects the route there is.
+  While a source is armed, the click does not change the control.
+- **Bands and live values.** A routed module control shows the range its
+  routes can move it over as a band and, with audio on, its live value, as
+  the rack's bars do.
+- **MOD editor.** The target list offers the 41 voice targets, shown as
+  "voice: Module label".
+- **Pictures.** The probe voice does not run the bus, so the module
+  pictures show the authored sound.
+
+Gates: `make test-patchbench` (the RT test sends a voice route through the
+mailbox and back) and the smoke, which now adds two routes into the voice.

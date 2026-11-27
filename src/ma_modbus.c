@@ -41,6 +41,39 @@ static const struct { const ma_rack_param_info *info; unsigned count; } UNIT[MA_
     [MA_MOD_UNIT_NOTEENV] = { NOTEENV_INFO, MA_NOTEENV_PARAM_COUNT },
 };
 
+/* RK3b: the voice's targets, in the controls' own units (the ranges of the
+ * patch file's fields; the mozaik contrast is its 0..1 control). */
+#define LIN(lo, hi) { lo, hi, 0, MA_RACK_LINEAR }
+static const ma_rack_param_info VOICE_INFO[MA_VOICE_TARGET_COUNT] = {
+    [MA_VT_VCO1_SAW] = LIN(0, 1), [MA_VT_VCO1_PULSE] = LIN(0, 1), [MA_VT_VCO1_TRIANGLE] = LIN(0, 1),
+    [MA_VT_VCO1_SINE] = LIN(0, 1), [MA_VT_VCO1_PULSE_WIDTH] = LIN(.05f, .95f),
+    [MA_VT_VCO1_TRI_SINE] = LIN(0, 1), [MA_VT_VCO1_TRI_SAW] = LIN(0, 1),
+    [MA_VT_VCO2_SAW] = LIN(0, 1), [MA_VT_VCO2_PULSE] = LIN(0, 1), [MA_VT_VCO2_TRIANGLE] = LIN(0, 1),
+    [MA_VT_VCO2_SINE] = LIN(0, 1), [MA_VT_VCO2_PULSE_WIDTH] = LIN(.05f, .95f),
+    [MA_VT_VCO2_TRI_SINE] = LIN(0, 1), [MA_VT_VCO2_TRI_SAW] = LIN(0, 1),
+    [MA_VT_VCO2_LEVEL] = LIN(0, 1), [MA_VT_VCO2_FINE_CENTS] = LIN(-50, 50),
+    [MA_VT_SYNC] = LIN(0, 1), [MA_VT_SYNC_SOFTNESS] = LIN(0, 1), [MA_VT_CROSSMOD] = LIN(0, 1),
+    [MA_VT_NOISE] = LIN(0, 1),
+    [MA_VT_RASTER_MIX] = LIN(0, 1), [MA_VT_RASTER_POSITION] = LIN(0, 1), [MA_VT_RASTER_WARP] = LIN(0, 1),
+    [MA_VT_BCS_AMOUNT] = LIN(0, 1), [MA_VT_BCS_REGIME] = LIN(0, 1),
+    [MA_VT_MOZAIK_MIX] = LIN(0, 1), [MA_VT_MOZAIK_SLOPE] = LIN(0, 1), [MA_VT_MOZAIK_CONTRAST] = LIN(0, 1),
+    [MA_VT_MOZAIK_DRIFT] = LIN(0, 1),
+    [MA_VT_MIXER_PRESSURE] = LIN(0, 1),
+    [MA_VT_CUTOFF_HZ] = { 20, 20000, 0, MA_RACK_LOG },
+    [MA_VT_RESONANCE] = LIN(0, 1), [MA_VT_FILTER_DRIVE] = LIN(0, 1), [MA_VT_ENV_AMOUNT] = LIN(0, 1),
+    [MA_VT_KEYTRACK] = LIN(0, 1),
+    [MA_VT_FORMANT_MIX] = LIN(0, 1), [MA_VT_FORMANT_VOWEL] = LIN(0, 1), [MA_VT_FORMANT_SHIFT] = LIN(-1, 1),
+    [MA_VT_GRAIN_MIX] = LIN(0, 1),
+    [MA_VT_BODY_DRIVE] = LIN(0, 1), [MA_VT_WIDTH] = LIN(0, 1),
+};
+#undef LIN
+
+bool ma_voice_target_info(ma_voice_target target, ma_rack_param_info *info) {
+    if (!info || target >= MA_VOICE_TARGET_COUNT) return false;
+    *info = VOICE_INFO[target];
+    return true;
+}
+
 unsigned ma_mod_unit_param_count(ma_mod_unit unit) {
     return unit < MA_MOD_UNIT_COUNT ? UNIT[unit].count : 0;
 }
@@ -101,6 +134,7 @@ static bool unit_target(uint32_t target) { return target >= MA_MOD_ID_LFO1 && ta
 
 bool ma_mod_target_info(const ma_rack_spec *spec, const ma_mod_route *route, ma_rack_param_info *info) {
     if (!spec || !route || !info || !route->target) return false;
+    if (route->target == MA_MOD_ID_VOICE) return ma_voice_target_info((ma_voice_target)route->param, info);
     if (unit_target(route->target)) {
         unsigned u = route->target - MA_MOD_ID_LFO1;
         if (!spec->mod.unit[u].on) return false;
@@ -208,16 +242,20 @@ static bool same_route(const ma_mod_route *a, const ma_mod_route *b) {
 /* busy: the bus has something to tick. active: some place's depth is, or is
  * about to be, other than zero, so a block must read the bus this frame. */
 static void flags(ma_modbus *bus) {
-    bool busy = bus->waiting, active = false;
+    bool busy = bus->waiting, active = false, voice = false;
     for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) busy |= bus->spec.unit[u].on;
     for (unsigned k = 0; k < MA_MOD_ROUTES; k++) {
         const ma_mod_place *p = &bus->place[k];
+        bus->depth[k] = p->depth.current;
         if (p->route.source == MA_MOD_NONE) continue;
         busy = true;
-        active |= p->depth.current != 0 || p->depth.target != 0;
+        bool live = p->depth.current != 0 || p->depth.target != 0;
+        if (p->route.target == MA_MOD_ID_VOICE) voice |= live;
+        else active |= live;
     }
     bus->busy = busy;
     bus->active = active;
+    bus->voice_active = voice;
 }
 
 void ma_modbus_init(ma_modbus *bus) {
@@ -330,6 +368,7 @@ void ma_modbus_settle(ma_modbus *bus) {
 }
 
 void ma_modbus_reset(ma_modbus *bus) {
+    bus->ahead_count = bus->ahead_at = 0;
     bus->follow = 0;
     bus->env = (ma_envelope){ 0 };
     bus->value[MA_MOD_FOLLOW] = bus->value[MA_MOD_NOTEENV] = 0;
@@ -483,35 +522,21 @@ static float env_tick(ma_modbus *bus, float fs) {
     return e->level;
 }
 
-void ma_modbus_tick(ma_modbus *bus, float fs, float tempo_bpm, uint16_t smooth_frames, ma_frame input) {
+/* The follower's value this frame, from what it heard up to the last one. */
+static void follow_level(ma_modbus *bus, float gain_db) {
+    if (gain_db != bus->follow_gain_db) {
+        bus->follow_gain_db = gain_db;
+        bus->follow_gain = ma_exp2_approx(gain_db * (LOG2_10 / 20));
+    }
+    float level = bus->follow * bus->follow_gain;
+    bus->value[MA_MOD_FOLLOW] = level > 1 ? 1.0f : level;
+}
+
+void ma_modbus_step(ma_modbus *bus, float fs, float tempo_bpm, uint16_t smooth_frames) {
     if (bus->moving || bus->waiting) advance(bus, smooth_frames);
     float *value = bus->value;
-
-    /* The follower: what the last frame left, then this frame's input. */
-    if (bus->spec.unit[MA_MOD_UNIT_FOLLOW].on) {
-        const ma_smoother *p = bus->unit[MA_MOD_UNIT_FOLLOW];
-        float gain_db = p[MA_FOLLOW_GAIN_DB].current;
-        if (gain_db != bus->follow_gain_db) {
-            bus->follow_gain_db = gain_db;
-            bus->follow_gain = ma_exp2_approx(gain_db * (LOG2_10 / 20));
-        }
-        float level = bus->follow * bus->follow_gain;
-        value[MA_MOD_FOLLOW] = level > 1 ? 1.0f : level;
-        float attack = p[MA_FOLLOW_ATTACK_MS].current, release = p[MA_FOLLOW_RELEASE_MS].current;
-        if (attack != bus->follow_attack_ms) {
-            bus->follow_attack_ms = attack;
-            bus->follow_attack_c = tw_one_pole_coeff(1000.0f / (attack * fs));
-        }
-        if (release != bus->follow_release_ms) {
-            bus->follow_release_ms = release;
-            bus->follow_release_c = tw_one_pole_coeff(1000.0f / (release * fs));
-        }
-        float left = tw_fabsf(input.left), right = tw_fabsf(input.right);
-        float peak = left > right ? left : right;
-        if (!(peak < 1e30f)) peak = 0;               /* not a level */
-        float c = peak > bus->follow ? bus->follow_attack_c : bus->follow_release_c;
-        bus->follow = snap(bus->follow + c * (peak - bus->follow));
-    }
+    if (bus->spec.unit[MA_MOD_UNIT_FOLLOW].on)
+        follow_level(bus, bus->unit[MA_MOD_UNIT_FOLLOW][MA_FOLLOW_GAIN_DB].current);
 
     if (bus->spec.unit[MA_MOD_UNIT_NOTEENV].on) value[MA_MOD_NOTEENV] = env_tick(bus, fs);
 
@@ -535,4 +560,49 @@ void ma_modbus_tick(ma_modbus *bus, float fs, float tempo_bpm, uint16_t smooth_f
         if (next < l->phase) l->cycle++;
         l->phase = next;
     }
+}
+
+void ma_modbus_frame_of(const ma_modbus *bus, ma_mod_frame *f) {
+    for (unsigned k = 0; k < MA_MOD_SOURCE_COUNT; k++) f->value[k] = bus->value[k];
+    for (unsigned k = 0; k < MA_MOD_ROUTES; k++) f->depth[k] = bus->depth[k];
+    const ma_smoother *p = bus->unit[MA_MOD_UNIT_FOLLOW];
+    f->follow_gain_db = p[MA_FOLLOW_GAIN_DB].current;
+    f->follow_attack_ms = p[MA_FOLLOW_ATTACK_MS].current;
+    f->follow_release_ms = p[MA_FOLLOW_RELEASE_MS].current;
+    f->active = bus->active;
+}
+
+/* A frame stepped ahead, as the rack's blocks read it. The follower's value
+ * is found again from what it has heard since (RK3b runs ahead only while
+ * no other source depends on it). */
+void ma_modbus_use(ma_modbus *bus, const ma_mod_frame *f) {
+    for (unsigned k = 0; k < MA_MOD_SOURCE_COUNT; k++) bus->value[k] = f->value[k];
+    for (unsigned k = 0; k < MA_MOD_ROUTES; k++) bus->depth[k] = f->depth[k];
+    bus->active = f->active;
+    if (bus->spec.unit[MA_MOD_UNIT_FOLLOW].on) follow_level(bus, f->follow_gain_db);
+}
+
+void ma_modbus_hear(ma_modbus *bus, float fs, const ma_mod_frame *f, ma_frame input) {
+    if (!bus->spec.unit[MA_MOD_UNIT_FOLLOW].on) return;
+    const ma_smoother *p = bus->unit[MA_MOD_UNIT_FOLLOW];
+    float attack = f ? f->follow_attack_ms : p[MA_FOLLOW_ATTACK_MS].current;
+    float release = f ? f->follow_release_ms : p[MA_FOLLOW_RELEASE_MS].current;
+    if (attack != bus->follow_attack_ms) {
+        bus->follow_attack_ms = attack;
+        bus->follow_attack_c = tw_one_pole_coeff(1000.0f / (attack * fs));
+    }
+    if (release != bus->follow_release_ms) {
+        bus->follow_release_ms = release;
+        bus->follow_release_c = tw_one_pole_coeff(1000.0f / (release * fs));
+    }
+    float left = tw_fabsf(input.left), right = tw_fabsf(input.right);
+    float peak = left > right ? left : right;
+    if (!(peak < 1e30f)) peak = 0;               /* not a level */
+    float c = peak > bus->follow ? bus->follow_attack_c : bus->follow_release_c;
+    bus->follow = snap(bus->follow + c * (peak - bus->follow));
+}
+
+void ma_modbus_tick(ma_modbus *bus, float fs, float tempo_bpm, uint16_t smooth_frames, ma_frame input) {
+    ma_modbus_step(bus, fs, tempo_bpm, smooth_frames);
+    ma_modbus_hear(bus, fs, nullptr, input);
 }

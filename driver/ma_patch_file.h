@@ -1,7 +1,7 @@
 #ifndef MA_PATCH_FILE_H
 #define MA_PATCH_FILE_H
 
-/* Hosted Mamut Analog patch text (versions 1..10) and its editor-facing field
+/* Hosted Mamut Analog patch text (versions 1..11) and its editor-facing field
  * catalog.  The freestanding core knows only the concrete ma_patch value. */
 
 #include <stdbool.h>
@@ -75,6 +75,14 @@ bool ma_patch_save(const char *path, const ma_patch_document *document,
  * into `param`. False when the route does not fit `rack`. */
 bool ma_mod_route_names(const ma_rack_spec *rack, const ma_mod_route *route, char *target, size_t target_size,
                         char *param, size_t param_size);
+/* RK3b: a voice target's patch field ("filter.cutoff_hz"), the target of a
+ * field (-1 when the field is not a target), and whether a rack has a route
+ * into the voice, which needs version 11 and wbpatch=5:
+ *   mod.route.<n>.target=voice
+ *   mod.route.<n>.param=filter.cutoff_hz */
+[[nodiscard]] const char *ma_voice_target_key(ma_voice_target target);
+[[nodiscard]] int ma_voice_target_by_key(const char *key);
+[[nodiscard]] bool ma_rack_spec_voiced(const ma_rack_spec *rack);
 
 /* The rack.<n>.* key syntax, shared by .mapatch v5 and .wbpatch: feed every
  * rack key to ma_rack_read_key, then call ma_rack_read_finish once. The
@@ -92,6 +100,7 @@ typedef struct {
     struct { bool source, target, param, depth; } route[MA_MOD_ROUTES];
     bool basic_only;               /* the file's version predates the RK2 kinds */
     bool unmodulated;              /* the file's version predates the modulation bus */
+    bool unvoiced;                 /* ... or its routes into the voice (RK3b) */
 } ma_rack_reader;
 bool ma_rack_read_key(ma_rack_spec *rack, ma_rack_reader *reader, const char *key,
                       const char *value, const char **why);

@@ -796,6 +796,12 @@ void ma_glas_set_formant(ma_glas *g, float mix, float vowel, float shift,
                          float orbita, float sample_rate_hz);
 void ma_glas_set_grain(ma_glas *g, float mix, float sample_rate_hz);
 bool ma_glas_active(const ma_glas *g);
+/* Active, or brought in this frame by a route of the rack's bus into a
+ * Glas mix (RK3b). */
+static inline bool ma_glas_voice_active(const ma_synth *s) {
+    constexpr uint64_t MIXES = UINT64_C(1) << MA_VT_FORMANT_MIX | UINT64_C(1) << MA_VT_GRAIN_MIX;
+    return ma_glas_active(&s->glas) || (s->mod && (s->mod->mask & MIXES));
+}
 /* Control-only voices (the pool's control synth) advance and snap the Glas
  * smoothers so woken slots inherit settled values. */
 void ma_glas_tick_controls(ma_glas *g);

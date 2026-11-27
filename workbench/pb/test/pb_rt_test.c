@@ -515,6 +515,32 @@ static void test_rack(void) {
     pb_rt_process(e, out, 1);
     CHECK(rack->mod.lfo[0].phase == rack->mod.lfo[0].step, "a transport start reset the synced LFO (one frame since)");
     pb_engine_destroy(e);
+
+    /* RK3b: a route into the voice moves a bounce, the same twice; at depth
+     * zero it is the bounce without it. */
+    ma_rack_spec voiced[PB_CHANNELS] = { 0 }, still[PB_CHANNELS] = { 0 };
+    ma_mod_unit_init(&voiced[0].mod.unit[MA_MOD_UNIT_LFO1], MA_MOD_UNIT_LFO1);
+    voiced[0].mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_RATE_HZ] = 4;
+    voiced[0].mod.route[0] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_LFO1, MA_VT_CUTOFF_HZ, .2f };
+    still[0] = voiced[0];
+    still[0].mod.route[0].depth = 0;
+    float *v1 = nullptr, *v2 = nullptr, *v0 = nullptr, *plain = nullptr;
+    size_t m1 = 0, m2 = 0, m0 = 0, mp = 0;
+    CHECK(pb_bounce_render(RATE, patch, voiced, voice, &sequence, 1, .3f, &v1, &m1)
+          && pb_bounce_render(RATE, patch, voiced, voice, &sequence, 1, .3f, &v2, &m2)
+          && pb_bounce_render(RATE, patch, still, voice, &sequence, 1, .3f, &v0, &m0)
+          && pb_bounce_render(RATE, patch, nullptr, voice, &sequence, 1, .3f, &plain, &mp), "voice-route bounces");
+    if (v1 && v2 && v0 && plain) {
+        size_t bytes = m1 * 2 * sizeof *v1;
+        CHECK(m1 == mp && memcmp(v1, plain, bytes), "a route into the voice changed nothing");
+        CHECK(m1 == m2 && !memcmp(v1, v2, bytes), "voice-route bounce not deterministic");
+        CHECK(m0 == mp && !memcmp(v0, plain, bytes), "a voice route at depth zero changed the bounce");
+        printf("voice-route bounce: %016llx\n", (unsigned long long)tw_fnv1a64(v1, bytes, 0));
+    }
+    free(v1);
+    free(v2);
+    free(v0);
+    free(plain);
 }
 
 int main(void) {

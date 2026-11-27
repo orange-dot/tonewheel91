@@ -794,8 +794,10 @@ static void resolve(ma_rack *r) {
         r->block[k].mod_count = 0;
         r->block[k].mix_routed = false;
     }
-    bus->self_count = 0;
+    bus->self_count = bus->voice_count = 0;
+    bus->voice_follow = false;
     bus->stale = false;
+    bool self_follow = false;
     for (unsigned at = 0; at < MA_MOD_ROUTES; at++) {
         const ma_mod_route *route = &bus->place[at].route;
         if (route->source == MA_MOD_NONE) continue;
@@ -804,6 +806,19 @@ static void resolve(ma_rack *r) {
             unsigned unit = route->target - MA_MOD_ID_LFO1;
             if (ma_mod_unit_param_info_at((ma_mod_unit)unit, route->param, &info))
                 bus->self[bus->self_count++] = ma_mod_bind(&info, route->source, route->param, at, unit);
+            self_follow |= route->source == MA_MOD_FOLLOW;
+            continue;
+        }
+        if (route->target == MA_MOD_ID_VOICE) {
+            /* RK3b: sorted by target, so one target's routes are neighbours. */
+            if (!ma_voice_target_info((ma_voice_target)route->param, &info)) continue;
+            unsigned n = bus->voice_count++;
+            while (n > 0 && bus->voice[n - 1].param > route->param) {
+                bus->voice[n] = bus->voice[n - 1];
+                n--;
+            }
+            bus->voice[n] = ma_mod_bind(&info, route->source, route->param, at, 0);
+            bus->voice_follow |= route->source == MA_MOD_FOLLOW;
             continue;
         }
         unsigned k = 0;
@@ -824,6 +839,9 @@ static void resolve(ma_rack *r) {
         }
         b->mod[n] = ma_mod_bind(&info, route->source, route->param, at, 0);
     }
+    /* The bus may run ahead of the rack only while no source it steps reads
+     * the follower, which hears the rack's input frame by frame. */
+    bus->voice_follow |= bus->voice_count && self_follow;
     /* A block's first route into its mix finds it on or off, not between. */
     for (unsigned k = 0; k < live; k++)
         if (r->block[k].mix_routed && !mixed[k]) r->block[k].held = r->block[k].enabled ? 1.0f : 0.0f;
@@ -938,6 +956,7 @@ bool ma_rack_apply(ma_rack *r, const ma_rack_spec *spec) {
     }
     /* The bus takes its part of the spec in the same call, so a route and
      * its block arrive together (RKD36). */
+    r->mod.ahead_count = r->mod.ahead_at = 0;     /* a pool steps ahead within one render */
     ma_modbus_apply(&r->mod, &spec->mod, r->smooth_frames);
     if (!structural) {
         r->has_pending = false;
@@ -1009,7 +1028,7 @@ bool ma_rack_apply(ma_rack *r, const ma_rack_spec *spec) {
         float sum = 0;
         bool any = false;
         for (; i < b->mod_count && b->mod[i].param == first->param; i++) {
-            float depth = bus->place[b->mod[i].place].depth.current;
+            float depth = bus->depth[b->mod[i].place];
             if (depth == 0) continue;
             sum += depth * bus->value[b->mod[i].source];
             any = true;
@@ -1068,12 +1087,64 @@ static ma_frame block_tick(ma_rack *r, ma_rack_block *b, ma_frame x) {
  * follower hears this frame's input (RKD13). A place that changed hands is
  * bound again before any block reads the bus. */
 [[gnu::noinline]] static void bus_tick(ma_rack *r, ma_frame x) {
-    ma_modbus_tick(&r->mod, r->sample_rate_hz, r->tempo_bpm, r->smooth_frames, x);
-    if (r->mod.stale) resolve(r);
+    ma_modbus *bus = &r->mod;
+    if (bus->ahead_at < bus->ahead_count) {
+        /* A frame the bus stepped ahead for the pool (RK3b). */
+        const ma_mod_frame *f = &bus->ahead[bus->ahead_at++];
+        ma_modbus_use(bus, f);
+        ma_modbus_hear(bus, r->sample_rate_hz, f, x);
+        if (bus->ahead_at == bus->ahead_count) bus->ahead_at = bus->ahead_count = 0;
+        return;
+    }
+    ma_modbus_tick(bus, r->sample_rate_hz, r->tempo_bpm, r->smooth_frames, x);
+    if (bus->stale) resolve(r);
+}
+
+/* RK3b: the next frames' sources, stepped before the pool's voices run. */
+unsigned ma_rack_voice_ahead(ma_rack *r, unsigned want, ma_voice_mod *rows) {
+    if (!r || !rows || !want) return 0;
+    ma_modbus *bus = &r->mod;
+    if (!bus->voice_active || !bus->voice_count || bus->ahead_count) return 0;
+    /* More than one frame only while no source it steps hears the follower
+     * and no place changes hands (a route leaving or waiting). */
+    bool serial = bus->voice_follow || bus->waiting;
+    for (unsigned k = 0; k < MA_MOD_ROUTES && !serial; k++) serial = bus->place[k].leaving;
+    unsigned n = serial ? 1 : want > MA_MOD_AHEAD ? MA_MOD_AHEAD : want;
+    for (unsigned i = 0; i < n; i++) {
+        ma_modbus_step(bus, r->sample_rate_hz, r->tempo_bpm, r->smooth_frames);
+        if (bus->stale) resolve(r);
+        ma_modbus_frame_of(bus, &bus->ahead[i]);
+        ma_voice_mod *row = &rows[i];
+        row->mask = 0;
+        for (unsigned j = 0; j < bus->voice_count;) {
+            unsigned target = bus->voice[j].param;
+            float sum = 0;
+            for (; j < bus->voice_count && bus->voice[j].param == target; j++) {
+                float depth = bus->depth[bus->voice[j].place];
+                if (depth != 0) sum += depth * bus->value[bus->voice[j].source];
+            }
+            if (sum != 0) {
+                row->sum[target] = sum;
+                row->mask |= UINT64_C(1) << target;
+            }
+        }
+    }
+    bus->ahead_count = (uint16_t)n;
+    bus->ahead_at = 0;
+    return n;
+}
+
+/* A frame the pool did not pass through the rack (it was not finite): its
+ * stepped sources are dropped, and the follower hears nothing. */
+void ma_rack_skip(ma_rack *r) {
+    ma_modbus *bus = &r->mod;
+    if (bus->ahead_at >= bus->ahead_count) return;
+    ma_modbus_use(bus, &bus->ahead[bus->ahead_at++]);
+    if (bus->ahead_at == bus->ahead_count) bus->ahead_at = bus->ahead_count = 0;
 }
 
 ma_frame ma_rack_tick(ma_rack *r, ma_frame x) {
-    if (r->mod.busy) bus_tick(r, x);
+    if (r->mod.busy || r->mod.ahead_count) bus_tick(r, x);
     unsigned n = live_count(r);
     for (unsigned k = 0; k < n; k++) x = block_tick(r, &r->block[k], x);
     if (r->has_pending) maybe_adopt(r);
@@ -1147,6 +1218,7 @@ void ma_rack_settle(ma_rack *r) {
         }
         if (r->has_pending) adopt(r);   /* new blocks then settle on pass 2 */
     }
+    r->mod.ahead_count = r->mod.ahead_at = 0;
     ma_modbus_settle(&r->mod);
     resolve(r);
     unsigned n = live_count(r);
@@ -1251,17 +1323,26 @@ void ma_rack_process(ma_rack *r, ma_frame *frames, const bool *skip, size_t n, b
     bool skipped = false;
     for (size_t i = 0; skip && i < n; i++) skipped |= skip[i];
     /* Frame by frame while a route is in play or the bus is in motion: the
-     * blocks then read the bus's values of each frame. */
-    if (!lanes || r->has_pending || skipped || r->mod.active || r->mod.moving || r->mod.waiting) {
-        for (size_t i = 0; i < n; i++)
+     * blocks then read the bus's values of each frame. Frames the bus
+     * stepped ahead for the pool (RK3b) say themselves whether a route into
+     * the rack was at work. */
+    ma_modbus *bus = &r->mod;
+    bool ahead = bus->ahead_at < bus->ahead_count, any_active = false;
+    for (unsigned i = bus->ahead_at; ahead && i < bus->ahead_count; i++) any_active |= bus->ahead[i].active;
+    bool serial = ahead ? any_active || (size_t)(bus->ahead_count - bus->ahead_at) != n
+                        : r->mod.active || r->mod.moving || r->mod.waiting;
+    if (!lanes || r->has_pending || skipped || serial) {
+        for (size_t i = 0; i < n; i++) {
             if (!skip || !skip[i]) frames[i] = ma_rack_tick(r, frames[i]);
+            else ma_rack_skip(r);
+        }
         return;
     }
     /* No adoption can fall inside the run (nothing is pending), and blocks
      * share no state, so block after block gives the frame-after-frame bits.
      * A bus with a unit on and no route at work ticks through the run
      * first: nothing reads it, and its sources stay where n frames put them. */
-    if (r->mod.busy)
+    if (r->mod.busy || ahead)
         for (size_t i = 0; i < n; i++) bus_tick(r, frames[i]);
     unsigned live = live_count(r);
     for (unsigned k = 0; k < live; k++) {

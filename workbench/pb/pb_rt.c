@@ -331,7 +331,7 @@ void pb_rt_publish(pb_engine *e, float budget_ms, float period_ms, uint64_t xrun
     m->rack_sanitizations = ch->rack.sanitizations;
     m->rack_moving = ma_rack_moving(&ch->rack);
     for (unsigned k = 0; k < MA_MOD_SOURCE_COUNT; k++) m->mod_value[k] = ch->rack.mod.value[k];
-    m->mod_active = ch->rack.mod.active;
+    m->mod_active = ch->rack.mod.active || ch->rack.mod.voice_active;
     m->overload_panics = e->overload_panics;
     m->worker_runs = e->worker.runs;
     m->demoted = atomic_load_explicit(&e->demoted, memory_order_relaxed);

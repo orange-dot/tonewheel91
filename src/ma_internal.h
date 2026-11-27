@@ -121,6 +121,14 @@ void ma_modbus_settle(ma_modbus *bus);
 void ma_modbus_reset(ma_modbus *bus);
 void ma_modbus_tick(ma_modbus *bus, float sample_rate_hz, float tempo_bpm, uint16_t smooth_frames,
                     ma_frame input);
+/* The tick in two halves (RK3b): step evaluates this frame's sources from
+ * the state the last frame left; hear lets the follower take this frame's
+ * input with the follower's settings of the frame it was stepped in.
+ * frame_of records what the rack's blocks read; use replays it. */
+void ma_modbus_step(ma_modbus *bus, float sample_rate_hz, float tempo_bpm, uint16_t smooth_frames);
+void ma_modbus_hear(ma_modbus *bus, float sample_rate_hz, const ma_mod_frame *frame, ma_frame input);
+void ma_modbus_frame_of(const ma_modbus *bus, ma_mod_frame *frame);
+void ma_modbus_use(ma_modbus *bus, const ma_mod_frame *frame);
 /* The macros as the voice hears them: with the mod wheel and the channel
  * pressure folded in (ma_controls.c). */
 void ma_macro_effective(const float macro[MA_MACRO_COUNT], float pressure, float wheel,

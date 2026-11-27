@@ -584,6 +584,20 @@ static void test_patch_chain(void) {
         CHECK(wb_write_file_atomic(path, text, length) && !wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e)
               && strstr(e.message, "wbpatch=4"));
         free(text);
+        text = nullptr;
+    }
+    /* RK3b: a route into the voice is wbpatch=5. */
+    ro.rack.mod.route[2] = (ma_mod_route){ MA_MOD_ID_VOICE, MA_MOD_LFO1, MA_VT_RESONANCE, .2f };
+    modulated = ro.rack;
+    CHECK(ma_rack_spec_valid(&modulated) && wb_patch_write_overrides(path, &ro, &e)
+          && wb_read_file(path, &text, &length) && !strncmp(text, "wbpatch=5\n", 10)
+          && strstr(text, "mod.route.3.target=voice\nmod.route.3.param=filter.resonance\n"));
+    CHECK(wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e) && !memcmp(&doc.rack, &modulated, sizeof modulated));
+    if (text) {
+        text[8] = '4';
+        CHECK(wb_write_file_atomic(path, text, length) && !wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e)
+              && strstr(e.message, "wbpatch=5"));
+        free(text);
     }
     cleanup(dir);
 }

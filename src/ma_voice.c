@@ -140,6 +140,71 @@ uint32_t ma_voice_mozaik_slope_q32(float control) {
     return (uint32_t)q32;
 }
 
+/* RK3b: this frame's offsets from the rack's modulation bus, after the
+ * smoother (the identity deltas are in the smoother's target) and before
+ * the domain clamp. A linear control moves by the sum times its range, the
+ * cutoff by that many times its range in octaves. Out of line: no route,
+ * no cost but one test. The Glas controls take theirs in ma_glas.c and the
+ * pool's body drive and width in ma_pool.c. */
+static float voice_mod(const ma_voice_mod *m, ma_voice_target t, float value, float lo, float hi, float span) {
+    float v = value + m->sum[t] * span;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+[[gnu::noinline]] static void apply_voice_mod(const ma_synth *s, ma_render_controls *c, float slope) {
+    const ma_voice_mod *m = s->mod;
+    uint64_t mask = m->mask;
+    while (mask) {
+        ma_voice_target t = (ma_voice_target)__builtin_ctzll(mask);
+        mask &= mask - 1;
+        ma_vco_controls *vco = t <= MA_VT_VCO1_TRI_SAW ? &c->vco1 : &c->vco2;
+        switch (t) {
+        case MA_VT_VCO1_SAW: case MA_VT_VCO2_SAW: vco->saw_level = voice_mod(m, t, vco->saw_level, 0, 1, 1); break;
+        case MA_VT_VCO1_PULSE: case MA_VT_VCO2_PULSE: vco->pulse_level = voice_mod(m, t, vco->pulse_level, 0, 1, 1); break;
+        case MA_VT_VCO1_TRIANGLE: case MA_VT_VCO2_TRIANGLE:
+            vco->triangle_level = voice_mod(m, t, vco->triangle_level, 0, 1, 1); break;
+        case MA_VT_VCO1_SINE: case MA_VT_VCO2_SINE: vco->sine_level = voice_mod(m, t, vco->sine_level, 0, 1, 1); break;
+        case MA_VT_VCO1_PULSE_WIDTH: case MA_VT_VCO2_PULSE_WIDTH:
+            vco->pulse_width = voice_mod(m, t, vco->pulse_width, .05f, .95f, .9f); break;
+        case MA_VT_VCO1_TRI_SINE: case MA_VT_VCO2_TRI_SINE:
+            vco->tri_sine_level = voice_mod(m, t, vco->tri_sine_level, 0, 1, 1); break;
+        case MA_VT_VCO1_TRI_SAW: case MA_VT_VCO2_TRI_SAW:
+            vco->tri_saw_level = voice_mod(m, t, vco->tri_saw_level, 0, 1, 1); break;
+        case MA_VT_VCO2_LEVEL: c->vco2_level = voice_mod(m, t, c->vco2_level, 0, 1, 1); break;
+        case MA_VT_VCO2_FINE_CENTS: c->vco2_fine_cents = voice_mod(m, t, c->vco2_fine_cents, -50, 50, 100); break;
+        case MA_VT_SYNC: c->sync_amount = voice_mod(m, t, c->sync_amount, 0, 1, 1); break;
+        case MA_VT_SYNC_SOFTNESS: c->sync_softness = voice_mod(m, t, c->sync_softness, 0, 1, 1); break;
+        case MA_VT_CROSSMOD: c->crossmod_amount = voice_mod(m, t, c->crossmod_amount, 0, 1, 1); break;
+        case MA_VT_NOISE: c->noise_level = voice_mod(m, t, c->noise_level, 0, 1, 1); break;
+        case MA_VT_RASTER_MIX: c->raster_mix = voice_mod(m, t, c->raster_mix, 0, 1, 1); break;
+        case MA_VT_RASTER_POSITION: c->raster_position = voice_mod(m, t, c->raster_position, 0, 1, 1); break;
+        case MA_VT_RASTER_WARP: c->raster_warp = voice_mod(m, t, c->raster_warp, 0, 1, 1); break;
+        case MA_VT_BCS_AMOUNT: c->bcs_amount = voice_mod(m, t, c->bcs_amount, 0, 1, 1); break;
+        case MA_VT_BCS_REGIME: c->bcs_regime = voice_mod(m, t, c->bcs_regime, 0, 1, 1); break;
+        case MA_VT_MOZAIK_MIX: c->mozaik_mix = voice_mod(m, t, c->mozaik_mix, 0, 1, 1); break;
+        case MA_VT_MOZAIK_SLOPE:
+            c->mozaik_slope_q32 = ma_voice_mozaik_slope_q32(voice_mod(m, t, slope, 0, 1, 1)); break;
+        /* The contrast's control is 0..1; the controls hold 1 + 1.2 x it. */
+        case MA_VT_MOZAIK_CONTRAST: c->mozaik_contrast = voice_mod(m, t, c->mozaik_contrast, 1, 2.2f, 1.2f); break;
+        case MA_VT_MOZAIK_DRIFT: c->mozaik_drift = voice_mod(m, t, c->mozaik_drift, 0, 1, 1); break;
+        case MA_VT_MIXER_PRESSURE: c->mixer_pressure = voice_mod(m, t, c->mixer_pressure, 0, 1, 1); break;
+        case MA_VT_CUTOFF_HZ: {
+            float top = .42f * s->sample_rate_hz;
+            float v = c->filter_cutoff_hz * ma_exp2_approx(m->sum[t] * 9.96578428f);   /* log2(20000 / 20) */
+            c->filter_cutoff_hz = v < 20 ? 20 : v > top ? top : v > 20000 ? 20000 : v;
+            break;
+        }
+        case MA_VT_RESONANCE: c->filter_resonance = voice_mod(m, t, c->filter_resonance, 0, 1, 1); break;
+        case MA_VT_FILTER_DRIVE: c->filter_drive = voice_mod(m, t, c->filter_drive, 0, 1, 1); break;
+        case MA_VT_ENV_AMOUNT: c->filter_env_amount = voice_mod(m, t, c->filter_env_amount, 0, 1, 1); break;
+        case MA_VT_KEYTRACK: c->filter_keytrack = voice_mod(m, t, c->filter_keytrack, 0, 1, 1); break;
+        case MA_VT_BODY_DRIVE: c->body_drive = voice_mod(m, t, c->body_drive, 0, 1, 1); break;
+        case MA_VT_WIDTH: c->width = voice_mod(m, t, c->width, 0, 1, 1); break;
+        default: break;                      /* Glas: ma_glas_prepare_controls */
+        }
+    }
+}
+
 /* Fills in place, field by field: the fields read distinct smoothers, so
  * order does not matter (a compound literal's initializers are
  * indeterminately sequenced anyway), and no struct copy reaches memcpy. */
@@ -177,6 +242,7 @@ static void fill_render_controls(ma_synth *s, ma_render_controls *c) {
     c->body_load_ratio = next_smoother(&s->smoothers.body_load_ratio);
     c->width = next_smoother(&s->smoothers.width);
     c->crossfeed = next_smoother(&s->smoothers.crossfeed);
+    if (s->mod && s->mod->mask) apply_voice_mod(s, c, slope);
 }
 
 static ma_render_controls next_render_controls(ma_synth *s) {
@@ -398,7 +464,7 @@ static ma_frame synth_tick(ma_synth *s, bool raw, float detune_cents) {
     ma_voice_render_source_block(s, &f.controls, &f.source, f.base_hz, f.noise,
                                  f.guard1, f.guard2, source);
     ma_voice_decimate_source(s, source, at_2x);
-    bool glas = ma_glas_active(&s->glas);
+    bool glas = ma_glas_voice_active(s);
     s->glas.frame_grain_mix = glas ? ma_glas_prepare(s, f.base_hz) : 0.0f;
     float filtered = ma_voice_filter(s, &f, at_2x);
     if (glas) filtered = ma_glas_formant(s, filtered);

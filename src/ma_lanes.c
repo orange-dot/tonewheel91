@@ -966,7 +966,7 @@ void ma_lanes_tick(ma_voice_lanes *b, ma_synth *const voice[MA_LANES],
     for (unsigned lane = 0; lane < MA_LANES; lane++) {
         if (!(b->active >> lane & 1u)) continue;
         ma_glas *g = &voice[lane]->glas;
-        if (!ma_glas_active(g)) { g->frame_grain_mix = 0.0f; continue; }
+        if (!ma_glas_voice_active(voice[lane])) { g->frame_grain_mix = 0.0f; continue; }
         float gm = ma_glas_prepare_controls(voice[lane], front[lane].base_hz);
         g->frame_grain_mix = gm;
         glas_on |= 1u << lane;
@@ -1008,7 +1008,7 @@ void ma_lanes_tick(ma_voice_lanes *b, ma_synth *const voice[MA_LANES],
     if (glas_on) {
         float m[MA_LANES] = {};
         for (unsigned lane = 0; lane < MA_LANES; lane++)
-            if (glas_on >> lane & 1u) m[lane] = voice[lane]->glas.mix_smoother.current;
+            if (glas_on >> lane & 1u) m[lane] = voice[lane]->glas.frame_mix;
         unsigned bad = 0;
         ml_f mix = _mm256_setr_ps(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
         _mm256_storeu_ps(filtered, ml_glas_formant(b, ml_ld(filtered), mix, glas_on, &bad));

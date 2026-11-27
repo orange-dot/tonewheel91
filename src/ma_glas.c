@@ -120,9 +120,7 @@ void ma_glas_snap_controls(ma_glas *g) {
 }
 
 /* One Orbita tick: moon dynamics and the formant coefficients. */
-static void glas_tick(ma_glas *g, float f0, float sample_rate_hz) {
-    float vowel = g->vowel_smoother.current;
-    float shift = g->shift_smoother.current;
+static void glas_tick(ma_glas *g, float f0, float sample_rate_hz, float vowel, float shift) {
     float r = ma_octave_ratio_small(0.25f * shift);
     float scale = r * r;
     float d = g->formant_orbita;
@@ -247,14 +245,28 @@ static float render_grains(ma_glas *g, float f0, float render_rate_hz) {
 /* Once per frame while Glas is active, before the 2x source/ladder steps:
  * smoothers, the Orbita tick, and two 2x grain samples. Returns the
  * smoothed grain mix; zero leaves the grain state untouched. */
+/* RK3b: a Glas control under the rack bus's routes, clamped to its domain. */
+static float glas_mod(const ma_voice_mod *m, ma_voice_target t, float value, float lo, float hi, float span) {
+    if (!(m->mask >> t & 1u)) return value;
+    float v = value + m->sum[t] * span;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
 float ma_glas_prepare_controls(ma_synth *s, float f0) {
     ma_glas *g = &s->glas;
-    (void)advance_smoother(&g->vowel_smoother);
-    (void)advance_smoother(&g->shift_smoother);
-    (void)advance_smoother(&g->mix_smoother);
+    float vowel = advance_smoother(&g->vowel_smoother);
+    float shift = advance_smoother(&g->shift_smoother);
+    float mix = advance_smoother(&g->mix_smoother);
     float grain_mix = advance_smoother(&g->grain_smoother);
+    if (s->mod && s->mod->mask) {
+        vowel = glas_mod(s->mod, MA_VT_FORMANT_VOWEL, vowel, 0, 1, 1);
+        shift = glas_mod(s->mod, MA_VT_FORMANT_SHIFT, shift, -1, 1, 2);
+        mix = glas_mod(s->mod, MA_VT_FORMANT_MIX, mix, 0, 1, 1);
+        grain_mix = glas_mod(s->mod, MA_VT_GRAIN_MIX, grain_mix, 0, 1, 1);
+    }
+    g->frame_mix = mix;
     if (g->tick_pos == 0 || !g->coefficients_ready || g->retrigger) {
-        glas_tick(g, f0, s->sample_rate_hz);
+        glas_tick(g, f0, s->sample_rate_hz, vowel, shift);
         g->tick_pos = 0;
     }
     if (++g->tick_pos >= GLAS_TICK) g->tick_pos = 0;
@@ -287,7 +299,7 @@ float ma_glas_formant(ma_synth *s, float x) {
         s2[i] = g->svf[i].s2;
     }
     bool bad = false;
-    float y = ml_formant_bank(s1, s2, g->g, g->k, x, g->mix_smoother.current, true, &bad);
+    float y = ml_formant_bank(s1, s2, g->g, g->k, x, g->frame_mix, true, &bad);
     for (int i = 0; i < MA_FORMANTS; i++) {
         g->svf[i].s1 = s1[i];
         g->svf[i].s2 = s2[i];
