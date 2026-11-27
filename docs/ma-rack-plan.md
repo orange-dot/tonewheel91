@@ -7,7 +7,9 @@ listening (gate 8) open: `docs/ma-rack-rk1.md`. **RK1b** (8-band parametric
 EQ, EQ editor, AVX2 wavefront) the same day: `docs/ma-rack-rk1b.md`. **RK2
 implemented** 2026-11-16 (chorus and reverb as blocks, delay, saturator,
 compressor, `.mapatch` version 9; decisions RKD27..RKD35 in section 3):
-`docs/ma-rack-rk2.md`; listening open. Operator request: build reusable blocks,
+`docs/ma-rack-rk2.md`; listening open. **RK3 committed** 2026-11-27 (the
+modulation bus, `.mapatch` version 10; decisions RKD36..RKD45 in section 3):
+`docs/ma-rack-rk3.md`. Operator request: build reusable blocks,
 starting with an EQ, that can be inserted anywhere in the chain from the
 Patchbench, so that a sound is built from structure and not only from
 parameter edits.
@@ -145,6 +147,23 @@ Patchbench, RK3: a sources panel with pictures computed by the sources' own
 code (the LFO waveform over two cycles, the follower and `noteenv` traces
 from the audio snapshot). Dragging a source onto a slider creates a route; a
 modulated slider shows its range as a band and its live value.
+
+Implemented 2026-11-27; evidence and measurements in `docs/ma-rack-rk3.md`.
+The decisions below were taken while implementing. Each number marked
+[decision] is a working value that has not been judged by ear.
+
+| ID | Decision |
+| --- | --- |
+| RKD36 | **The bus is part of the rack.** Its description is `ma_rack_spec.mod` and its state `ma_rack.mod`, not a value beside the rack as RKD13 wrote. A route names a block, so the two are checked, applied and stored together: one mailbox, one validity rule (`ma_rack_spec_valid`), one undo step, and a route arrives in the frame its block does. RKD13's one evaluation per frame at frame start holds. |
+| RKD37 | **A source with settings is a unit that is off until switched on.** LFO 1, LFO 2, the follower and the note envelope are all zero when off, read 0 and take no route, so the all-zero spec is RK2's rack. Initial settings [decision]: LFO sine at 1 Hz, depth 1; follower 5 ms / 150 ms with +20 dB of gain, which brings the rack's measured chord peaks (about −20 dBFS) to 1; note envelope 5 / 300 ms, sustain .5, 300 ms. The envelope runs the voice's envelope law. An LFO's sync takes the delay's 13 note values and two, four and eight whole notes. |
+| RKD38 | **Routes have places, and their depths ramp.** Sixteen places each hold a route and its depth's 6 ms ramp. A route that comes starts at depth zero, a depth change ramps, a route that goes fades to zero before its place is freed, and a route that finds every place taken waits for one. Knobs, effective macros, wheel and pressure ramp over the same 6 ms; an idle bus takes them at once. Routes into one target add in place order; a settle puts the places in the spec's order. |
+| RKD39 | **A route into a mix keeps its block running.** At a mix of zero the block hands its input on untouched but keeps its history, so a ducked delay still has its echoes when the mix comes back. A disabled block stays off: the route's share follows the enabled switch over 6 ms. Without a route into its mix a block still drops its history at zero (RKD3). |
+| RKD40 | **A source at zero moves nothing, bit for bit.** A target whose routes sum to exactly 0 keeps its value (extends RKD18). While a route is at work the rack runs frame by frame, so the EQ wavefront (RKD25) waits; with units on and no route, the bus ticks ahead of the blocks and the wavefront runs. |
+| RKD41 | **LFO edges are part of the waveform.** The square's and the sample-and-hold's steps and the saw's return take 2 ms [decision] of the cycle (RKD16's slew, without state). The random shapes draw one value per cycle as a function of the pool's session seed, the LFO and the cycle's number, so a render is repeatable and needs no random state. |
+| RKD42 | **Storage: `.mapatch` version 10, `wbpatch=4`.** Keys `mod.<unit>.<setting>` for a unit that is on (every setting once; shapes, syncs and the envelope's mode as words) and `mod.route.<n>.source/target/param/depth`, after the blocks. A route names its block by id and its parameter by the block's own key (`band.2.freq_hz`, `mix`); a unit's setting by the unit's name (`target=lfo1`, `param=rate_hz`). A rack whose bus is not in use writes the version it wrote before. |
+| RKD43 | **The pool feeds the bus.** Before each render the pool hands its rack the macros as set, the last mod wheel and channel pressure of any channel (the pool is one timbre), and the held or sustained notes; a note-on starts the envelope, the last key up releases it. The rack folds wheel and pressure into the macros with the voice's own function (`ma_macro_effective`). The knobs are the host's: CC116..119 in `ma_midi_map`, PB_EV_KNOB in the Patchbench. |
+| RKD44 | **Patchbench: arm a source, then click a value** (in place of dragging). The MOD editor arms a source; the next click on a rack value (a block's bar, its mix, an LFO's rate or depth, an envelope time) makes a route at depth .25, or selects the one there is. A route can also be added and edited in the route list. Confirmed by the operator 2026-11-27. |
+| RKD45 | **Knobs, wheel and pressure in the Patchbench are performance values**, sent to the engine and never saved; a pool swap keeps the knobs (they live in the rack) and loses wheel and pressure until they are moved again. |
 
 **RK3b — the same bus into global voice parameters.** Directly after RK3.
 

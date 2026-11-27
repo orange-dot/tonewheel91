@@ -7,8 +7,9 @@
  * The UI publishes whole values through latest-wins mailboxes (triple
  * buffers): per channel the audible patch, the voice setup and the rack,
  * and one sequence for all channels.  The audio thread adopts the newest of
- * each at the start of a period.  Notes, panic and transport are events on
- * an SPSC ring.  A pool change (limit, unison, detune, seed) is a pool the
+ * each at the start of a period.  The rack's value carries its modulation
+ * bus (RK3): units and routes arrive with the blocks they move.  Notes,
+ * panic, transport and the bus's knobs are events on an SPSC ring.  A pool change (limit, unison, detune, seed) is a pool the
  * UI builds and publishes as a pointer; the audio thread swaps at a period
  * boundary and hands the old one back for the UI to free.  ALSA keeps
  * running throughout.
@@ -61,14 +62,19 @@ typedef struct {
     int cpu;                      /* where the last period ran */
 } pb_timing;
 
+/* PB_EV_KNOB: knob `note` (0..3) of the channel's modulation bus to `value`
+ * (RK3).  PB_EV_WHEEL and PB_EV_PRESSURE: the channel's mod wheel and
+ * channel pressure, as a controller would send them. */
 typedef enum : uint8_t {
     PB_EV_NOTE_ON, PB_EV_NOTE_OFF, PB_EV_PANIC, PB_EV_SEQ_PLAY, PB_EV_SEQ_STOP, PB_EV_RESET_SAFETY,
+    PB_EV_KNOB, PB_EV_WHEEL, PB_EV_PRESSURE,
 } pb_event_kind;
 
 typedef struct {
     pb_event_kind kind;
     uint8_t note, velocity;
-    uint8_t channel;              /* notes only */
+    uint8_t channel;              /* notes and the bus's controls */
+    float value;                  /* the bus's controls, 0..1 */
 } pb_event;
 
 /* Triple buffer: three slots, the UI owns `back`, the audio thread `front`,
@@ -112,6 +118,10 @@ typedef struct {
     /* The focus channel's insert rack (RK1). */
     uint64_t rack_applies, rack_sanitizations;
     bool rack_moving;
+    /* Its modulation bus (RK3): the sources' values at the period's last
+     * frame, and whether a route is at work. */
+    float mod_value[MA_MOD_SOURCE_COUNT];
+    bool mod_active;
     uint64_t overload_panics;
     bool demoted;
     uint64_t worker_runs;

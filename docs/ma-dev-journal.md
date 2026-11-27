@@ -38,7 +38,9 @@ Updated 2026-11-16, at `0e8cccb`.
   and reverb as rack blocks before master and safety, delay, saturator,
   compressor, `.mapatch` v9) is committed on top of `d910be0`
   (`docs/ma-rack-rk2.md`); its listening is open. The pool holds no effects
-  any more. RK3 (the modulation bus) is next and waits for the operator.
+  any more. RK3 (the modulation bus into rack parameters, `.mapatch` v10)
+  is committed on top of `e14b477` (`docs/ma-rack-rk3.md`). RK3b (the
+  same bus into the voice) is next.
 - **Patchbench** (`docs/patchbench-progress.md`): PB0..PB9 and four
   sequencer channels are committed (`94cff34`); its open items are listed
   there.
@@ -113,6 +115,7 @@ one.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-11-27 | RK3: the bus lives in the rack (spec and state), sixteen route places with ramped depths, units off by default, a route into a mix keeps its block running, a source at zero moves nothing bit for bit, `.mapatch` v10 / `wbpatch=4`, CC116..119 knobs; Patchbench arms a source and routes it on the next click (RKD36..RKD45). | A route names a block, so they travel, validate and undo as one value. Ramped places let routes come, go and move without a step; exact zero keeps every RK2 bit; a stateless random sequence keeps renders repeatable. Arm-and-click instead of drag: confirmed by the operator. |
 | 2026-11-11 | RK1b: replace RK1's four-section EQ with an up-to-8-band parametric EQ (six shapes, per-band crossfades, canonical specs, band keys in v5/.wbpatch) and a full EQ editor in the Patchbench; run settled EQ blocks as an AVX2 wavefront, block-wise in the pool render. | Operator asked for defined bands and widths (first 42), then accepted 8 for AVX2. A serial band chain vectorizes as a pipeline (lane k = band k on sample t-k), bit-identical to the scalar tick; the scalar path runs whenever anything ramps. |
 | 2026-11-11 | RK3 scope: one modulation bus (2 LFOs, follower on the rack input, note-triggered ADSR, CC116..119 knobs, effective macros, wheel, pressure) with 16 routes; RK3b feeds the same bus into the smoothed global voice controls directly after RK3; macros may drive effects through explicit routes (MA3-2 rule amended); `.mapatch` v6. | Operator decisions 1–3 of the RK3 discussion. Modulating after the smoother keeps fast LFOs intact; one-way source-to-source routing removes cycles; skipping the sum keeps exact bypass; a shared per-frame scalar keeps scalar and lanes bit-identical. |
 | 2026-11-11 | Open the insert-rack track (RK0..RK4): a closed 8-slot bus chain of compiled block kinds, caller-owned state outside the pool, `.mapatch` v5 `rack.<n>.*` keys; amend MAD8 and clarify MAD4. RK1 lands `eq`, `utility` and the Patchbench rack strip. | The operator wants reusable blocks, starting with an EQ, that the Patchbench can insert anywhere, so sounds are built from structure and not only from parameters. A closed enum gives that without a plug-in surface; an empty rack keeps every pinned signature. |

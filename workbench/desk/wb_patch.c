@@ -57,12 +57,13 @@ bool wb_patch_read_overrides(const char *path, wb_patch_overrides *p, wb_error *
         *eq = 0;
         const char *v = eq + 1;
         if (!header) {
-            if (strcmp(line, "wbpatch") || (strcmp(v, "1") && strcmp(v, "2") && strcmp(v, "3"))) {
-                ok = fail(error, number, "expected wbpatch=1, 2 or 3 first");
+            if (strcmp(line, "wbpatch") || (strcmp(v, "1") && strcmp(v, "2") && strcmp(v, "3") && strcmp(v, "4"))) {
+                ok = fail(error, number, "expected wbpatch=1, 2, 3 or 4 first");
                 break;
             }
             version = (unsigned)(v[0] - '0');
             rack.basic_only = version < 3;   /* 3: the RK2 rack kinds */
+            rack.unmodulated = version < 4;  /* 4: the rack's modulation bus */
             header = true;
         } else if (!strcmp(line, "rack")) {
             if (version < 2 || p->has_rack || strcmp(v, "1")) {
@@ -70,7 +71,7 @@ bool wb_patch_read_overrides(const char *path, wb_patch_overrides *p, wb_error *
                 break;
             }
             p->has_rack = true;
-        } else if (!strncmp(line, "rack.", 5)) {
+        } else if (!strncmp(line, "rack.", 5) || !strncmp(line, "mod.", 4)) {
             const char *why = nullptr;
             if (!p->has_rack) { ok = fail(error, number, "rack keys need rack=1 before them"); break; }
             if (!ma_rack_read_key(&p->rack, &rack, line, v, &why)) { ok = fail(error, number, "%s", why); break; }
@@ -110,7 +111,8 @@ bool wb_patch_read_overrides(const char *path, wb_patch_overrides *p, wb_error *
 bool wb_patch_write_overrides(const char *path, const wb_patch_overrides *p, wb_error *error) {
     wb_buf b = { 0 };
     wb_buf_printf(&b, "wbpatch=%d\nname=%s\nparent=%s\n",
-                  !p->has_rack ? 1 : ma_rack_spec_basic(&p->rack) ? 2 : 3, p->name, p->parent);
+                  !p->has_rack ? 1 : ma_rack_spec_basic(&p->rack) ? 2 : ma_rack_spec_modulated(&p->rack) ? 4 : 3,
+                  p->name, p->parent);
     for (unsigned i = 0; i < p->override_count; i++) {
         ma_patch_field_info info;
         if (!ma_patch_field_info_at(p->field[i], &info)) continue;

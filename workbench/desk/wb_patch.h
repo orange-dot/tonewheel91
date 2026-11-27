@@ -10,6 +10,9 @@
  *                                  without rack=1 the rack is inherited.
  *                                  wbpatch=3: the rack holds a kind beyond
  *                                  eq and utility (RK2)
+ *                                  wbpatch=4: the rack's modulation bus is
+ *                                  in use; its mod.* keys follow the
+ *                                  rack.<n>.* keys (RK3)
  *
  * A .wbpatch stores what differs from its parent; flattening resolves the
  * chain (at most eight levels, no cycles) into a full ma_patch.  Parent paths

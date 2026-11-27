@@ -257,6 +257,13 @@ static const char *const KIND_LABEL[MA_RACK_KIND_COUNT] = {
     [MA_RACK_COMPRESSOR] = "Compressor",
 };
 static const char *kind_label(ma_rack_kind k) { return k < MA_RACK_KIND_COUNT ? KIND_LABEL[k] : "empty"; }
+const char *pb_rack_kind_label(ma_rack_kind kind) { return kind_label(kind); }
+
+void pb_rack_prune(pb_app *a) {
+    unsigned dropped = ma_rack_spec_prune_routes(pb_authored_rack(a));
+    if (a->mod_route >= 0 && pb_authored_rack(a)->mod.route[a->mod_route].source == MA_MOD_NONE) a->mod_route = -1;
+    if (dropped) pb_say(a, false, "%u modulation route%s went with it", dropped, dropped == 1 ? "" : "s");
+}
 
 /* How many blocks of a capped kind the chain may still take (RKD8). */
 static bool kind_fits(const ma_rack_spec *r, ma_rack_kind kind) {
@@ -291,10 +298,7 @@ static double octaves(double q) { return 2 / log(2) * asinh(1 / (2 * q)); }
 
 /* ---- parameter bars ------------------------------------------------------------ */
 
-typedef struct {
-    ma_rack_param_info info;
-    const char *unit;              /* "Hz", "dB" or "" */
-} param_scale;
+typedef pb_param_scale param_scale;
 
 static double p_to(const void *c, double x) {
     const param_scale *s = c;
@@ -333,6 +337,12 @@ static bool p_parse(const void *c, const char *t, double *x) {
     return true;
 }
 
+pb_scale_fn pb_param_scale_fn(const pb_param_scale *ps) {
+    double span = ps->info.maximum - ps->info.minimum;
+    double fine = ps->info.curve == MA_RACK_LOG ? ps->info.minimum * .02 : span / 200;
+    return (pb_scale_fn){ p_to, p_from, p_format, p_parse, ps, fine, fine * 10, ps->info.initial, false };
+}
+
 static void begin(pb_app *a, const char *label) {
     if (a->ui.begin) {
         pb_begin_edit(a, label);
@@ -340,22 +350,23 @@ static void begin(pb_app *a, const char *label) {
     }
 }
 
-/* One continuous parameter of slot `slot` as a bar. */
+/* One continuous parameter of slot `slot` as a bar. Its modulation range
+ * and live value are marked (RK3); with a source armed, a click routes it. */
 static void param_bar(pb_app *a, struct nk_context *ctx, unsigned slot, unsigned index, const char *label,
                       const char *unit) {
     ma_rack_slot_spec *s = &pb_authored_rack(a)->slot[slot];
     param_scale ps = { .unit = unit };
     (void)ma_rack_param_info_at(s->kind, index, &ps.info);
     double value = s->param[index];
-    double span = ps.info.maximum - ps.info.minimum;
-    double fine = ps.info.curve == MA_RACK_LOG ? ps.info.minimum * .02 : span / 200;
-    pb_scale_fn fn = { p_to, p_from, p_format, p_parse, &ps, fine, fine * 10, ps.info.initial, false };
-    pb_marks m = { .parent = NAN, .b = NAN, .effective = NAN, .mod_lo = NAN, .mod_hi = NAN };
+    pb_scale_fn fn = pb_param_scale_fn(&ps);
+    pb_marks m = pb_mod_marks(a, s->id, index, &ps.info, value);
     if (a->slot_valid[!a->current]) {
         const ma_rack_slot_spec *o = &a->rack[!a->current].slot[slot];
         if (o->kind == s->kind && o->id == s->id && o->param[index] != s->param[index]) m.b = o->param[index];
     }
-    if (pb_bar(&a->ui, ctx, ID_BASE + (int)(slot * ID_SLOT + index), PB_MOD_COUNT, label, &value, &fn, &m)) {
+    bool assigned = pb_mod_assign(a, ctx, s->id, index, label);
+    if (pb_bar(&a->ui, ctx, ID_BASE + (int)(slot * ID_SLOT + index), PB_MOD_COUNT, label, &value, &fn, &m)
+        && !assigned && a->mod_arm == MA_MOD_NONE) {
         begin(a, "rack");
         if (value < ps.info.minimum) value = ps.info.minimum;
         if (value > ps.info.maximum) value = ps.info.maximum;
@@ -369,8 +380,10 @@ static void mix_bar(pb_app *a, struct nk_context *ctx, unsigned slot) {
     param_scale ps = { .info = { 0, 1, ma_rack_mix_initial(s->kind), MA_RACK_LINEAR }, .unit = "" };
     double value = s->mix;
     pb_scale_fn fn = { p_to, p_from, p_format, p_parse, &ps, .01, .1, ps.info.initial, false };
-    pb_marks m = { .parent = NAN, .b = NAN, .effective = NAN, .mod_lo = NAN, .mod_hi = NAN };
-    if (pb_bar(&a->ui, ctx, ID_BASE + (int)(slot * ID_SLOT + ID_MIX), PB_MOD_COUNT, "mix", &value, &fn, &m)) {
+    pb_marks m = pb_mod_marks(a, s->id, MA_MOD_PARAM_MIX, &ps.info, value);
+    bool assigned = pb_mod_assign(a, ctx, s->id, MA_MOD_PARAM_MIX, "mix");
+    if (pb_bar(&a->ui, ctx, ID_BASE + (int)(slot * ID_SLOT + ID_MIX), PB_MOD_COUNT, "mix", &value, &fn, &m)
+        && !assigned && a->mod_arm == MA_MOD_NONE) {
         begin(a, "rack mix");
         s->mix = (float)(value < 0 ? 0 : value > 1 ? 1 : value);
         pb_edited(a);
@@ -388,7 +401,7 @@ static void enabled_toggle(pb_app *a, struct nk_context *ctx, ma_rack_slot_spec 
 
 /* A parameter's label and unit from its file name: "lowcut_hz" is "lowcut"
  * in Hz, "tilt_pre_db" is "tilt pre" in dB. */
-static void param_label(ma_rack_kind kind, unsigned index, char *label, size_t size, const char **unit) {
+void pb_rack_param_label(ma_rack_kind kind, unsigned index, char *label, size_t size, const char **unit) {
     static const struct { const char *suffix, *unit; } UNITS[] = {
         { "_hz", "Hz" }, { "_db", "dB" }, { "_ms", "ms" }, { "_s", "s" },
     };
@@ -420,7 +433,7 @@ static void kind_params(pb_app *a, struct nk_context *ctx, unsigned slot) {
         (void)ma_rack_param_info_at(s->kind, i, &info);
         char label[32];
         const char *unit;
-        param_label(s->kind, i, label, sizeof label, &unit);
+        pb_rack_param_label(s->kind, i, label, sizeof label, &unit);
         unsigned word_count = 0;
         const char *const *words = ma_rack_param_words(s->kind, i, &word_count);
         if (words) {
@@ -483,6 +496,7 @@ static void remove_slot(pb_app *a, unsigned at) {
         a->rack_selected = -1;
         a->eq_open = false;
     }
+    pb_rack_prune(a);   /* its routes go with it; undo brings both back (RKD15) */
     pb_edited(a);
 }
 
@@ -536,6 +550,18 @@ static void remove_band(pb_app *a, ma_rack_slot_spec *s, unsigned b) {
     for (unsigned f = 0; f < MA_EQ_BAND_FIELDS; f++) s->param[MA_EQ_BAND(n - 1, f)] = fresh.param[MA_EQ_BAND(n - 1, f)];
     s->param[MA_EQ_BAND_COUNT] = (float)(n - 1);
     if (a->eq_band >= (int)n - 1) a->eq_band = (int)n - 2;
+    /* The routes into the band go; those into the bands above move down
+     * with them. */
+    ma_mod_route *routes = pb_authored_rack(a)->mod.route;
+    for (unsigned j = 0; j < MA_MOD_ROUTES; j++) {
+        if (routes[j].source == MA_MOD_NONE || routes[j].target != s->id || routes[j].param == MA_MOD_PARAM_MIX
+            || routes[j].param < MA_EQ_FIRST_BAND)
+            continue;
+        unsigned at = (routes[j].param - MA_EQ_FIRST_BAND) / MA_EQ_BAND_FIELDS;
+        if (at == b) routes[j] = (ma_mod_route){ 0 };
+        else if (at > b) routes[j].param = (uint8_t)(routes[j].param - MA_EQ_BAND_FIELDS);
+    }
+    pb_rack_prune(a);
     pb_edited(a);
 }
 
@@ -764,16 +790,37 @@ void pb_draw_rack(pb_app *a, struct nk_context *ctx, struct nk_rect r) {
         return;
     }
     float inner = r.h - 10;
-    nk_layout_row_begin(ctx, NK_DYNAMIC, inner, 2);
-    nk_layout_row_push(ctx, .56f);
+    nk_layout_row_begin(ctx, NK_DYNAMIC, inner, 3);
+    nk_layout_row_push(ctx, .54f);
     if (nk_group_begin(ctx, "rack cells", NK_WINDOW_NO_SCROLLBAR)) {
         nk_layout_row_dynamic(ctx, inner - 6, MA_RACK_SLOTS);
         for (unsigned i = 0; i < MA_RACK_SLOTS; i++) draw_cell(a, ctx, i);
         nk_group_end(ctx);
     }
-    nk_layout_row_push(ctx, .44f);
+    nk_layout_row_push(ctx, .40f);
     if (nk_group_begin(ctx, "rack editor", NK_WINDOW_NO_SCROLLBAR)) {
-        draw_compact(a, ctx, nk_rect(0, 0, r.w * .44f, inner));
+        draw_compact(a, ctx, nk_rect(0, 0, r.w * .40f, inner));
+        nk_group_end(ctx);
+    }
+    /* RK3: the modulation bus, its editor over the module rows. */
+    nk_layout_row_push(ctx, .06f);
+    if (nk_group_begin(ctx, "rack bus", NK_WINDOW_NO_SCROLLBAR)) {
+        const ma_rack_spec *spec = pb_authored_rack(a);
+        unsigned routes = 0, units = 0;
+        for (unsigned j = 0; j < MA_MOD_ROUTES; j++) routes += spec->mod.route[j].source != MA_MOD_NONE;
+        for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) units += spec->mod.unit[u].on;
+        nk_layout_row_dynamic(ctx, 24, 1);
+        if (nk_select_label(ctx, "MOD", NK_TEXT_CENTERED, a->mod_open)) a->mod_open = !a->mod_open;
+        nk_layout_row_dynamic(ctx, 16, 1);
+        char text[32];
+        snprintf(text, sizeof text, "%u route%s", routes, routes == 1 ? "" : "s");
+        nk_label_colored(ctx, text, NK_TEXT_CENTERED, routes ? pb_theme(a)->text : pb_theme(a)->dim);
+        snprintf(text, sizeof text, "%u source%s", units, units == 1 ? "" : "s");
+        nk_label_colored(ctx, text, NK_TEXT_CENTERED, pb_theme(a)->dim);
+        if (a->mod_arm != MA_MOD_NONE) {
+            snprintf(text, sizeof text, "%s armed", ma_mod_source_name((ma_mod_source)a->mod_arm));
+            nk_label_colored(ctx, text, NK_TEXT_CENTERED, pb_theme(a)->live);
+        }
         nk_group_end(ctx);
     }
     nk_layout_row_end(ctx);

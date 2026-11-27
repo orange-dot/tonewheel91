@@ -84,6 +84,15 @@ typedef struct pb_app {
     int eq_drag;                     /* band under drag, -1 none */
     float eq_drag_y, eq_drag_q;
     uint64_t eq_wheel_at;
+    /* Modulation bus (RK3): its editor replaces the module rows while open.
+     * An armed source makes a route on the next rack value clicked. Knobs,
+     * wheel and pressure are performance values: sent, never saved. */
+    bool mod_open;
+    uint8_t mod_arm;                 /* ma_mod_source, MA_MOD_NONE when none is armed */
+    int mod_route;                   /* route under edit, -1 none */
+    float mod_knob[PB_CHANNELS][MA_MOD_KNOBS], mod_wheel[PB_CHANNELS], mod_pressure[PB_CHANNELS];
+    float mod_trace[2][256];         /* follow and noteenv from the audio meters, newest at mod_trace_at - 1 */
+    unsigned mod_trace_at;
     /* Sequencer channels: each has a document; one is on the desk. */
     pb_document parked[PB_CHANNELS];
     bool channel_solo[PB_CHANNELS];  /* monitor only, not saved */
@@ -214,6 +223,32 @@ void pb_draw_eq(pb_app *a, struct nk_context *ctx, struct nk_rect r);
 /* Keys for the open EQ editor: Del removes the selected band, Esc closes.
  * False when the editor is closed or the key does nothing there. */
 bool pb_eq_key(pb_app *a, bool remove, bool close);
+
+/* Shared by pb_rack.c and pb_mod.c: a rack value's scale and label, and a
+ * kind's name on screen. */
+typedef struct {
+    ma_rack_param_info info;
+    const char *unit;              /* "Hz", "dB", "ms", "s", ":1" or "" */
+} pb_param_scale;
+pb_scale_fn pb_param_scale_fn(const pb_param_scale *ps);
+void pb_rack_param_label(ma_rack_kind kind, unsigned index, char *label, size_t size, const char **unit);
+const char *pb_rack_kind_label(ma_rack_kind kind);
+/* The authored rack changed shape (a block, a band or a unit went): drop
+ * the routes that no longer fit and say how many (RKD15). */
+void pb_rack_prune(pb_app *a);
+
+/* pb_mod.c: the modulation bus (RK3). */
+void pb_draw_mod(pb_app *a, struct nk_context *ctx, struct nk_rect r);
+/* The marks of a value under the bus: the range its routes can move it
+ * over, and its live value when the engine runs the desk's channel. */
+pb_marks pb_mod_marks(const pb_app *a, uint32_t target, unsigned param, const ma_rack_param_info *info, double value);
+/* Call before drawing a rack value's control: with a source armed, a click
+ * on the control's bounds makes a route into it (or selects the one there
+ * is) and returns true; the control must then leave its value alone. */
+bool pb_mod_assign(pb_app *a, struct nk_context *ctx, uint32_t target, unsigned param, const char *what);
+/* Each frame: the follower's and the note envelope's values for their
+ * pictures, while audio runs. */
+void pb_mod_sample(pb_app *a);
 
 /* pb_views.c: notes, scope, spectrum, level, status, library, find. */
 void pb_draw_notes(pb_app *a, struct nk_context *ctx, struct nk_rect r);

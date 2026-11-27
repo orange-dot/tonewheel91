@@ -199,7 +199,9 @@ static void unpark(pb_app *a, unsigned c) {
     a->monitor = (pb_monitor){ 0 };
     memset(a->rack_mute, 0, sizeof a->rack_mute);
     a->rack_selected = -1;
-    a->eq_open = false;
+    a->eq_open = a->mod_open = false;
+    a->mod_arm = MA_MOD_NONE;
+    a->mod_route = -1;
     a->eq_band = a->eq_drag = -1;
     a->morph = 0;
     a->auditioning = false;
@@ -476,9 +478,11 @@ void pb_snapshot_recall(pb_app *a, unsigned slot) {
 void pb_reset(pb_app *a) {
     pb_begin_edit(a, "reset");
     *pb_authored(a) = pb_init_patch();
-    *pb_authored_rack(a) = (ma_rack_spec){ 0 };
+    *pb_authored_rack(a) = (ma_rack_spec){ 0 };   /* blocks and the modulation bus */
     a->rack_selected = -1;
     a->eq_open = false;
+    a->mod_arm = MA_MOD_NONE;
+    a->mod_route = -1;
     pb_channel_now(a)->voice = pb_voice_default();
     a->monitor = (pb_monitor){ 0 };
     pb_edited(a);
@@ -650,6 +654,7 @@ static void sync_engine(pb_app *a) {
     a->sent_valid = true;
     if (a->audio_on) {
         a->meters = pb_engine_read(a->engine);
+        pb_mod_sample(a);
         if (a->meters.overload_panics > a->overloads_seen) {
             a->overloads_seen = a->meters.overload_panics;
             pb_say(a, true, "CPU overload: the voices did not fit in the %.2f ms period, so every voice was released "
@@ -722,6 +727,8 @@ static bool handle_key(pb_app *a, const SDL_KeyboardEvent *k) {
         if (a->ui.editing >= 0) a->ui.editing = -1;
         else if (a->find_open) a->find_open = false;
         else if (a->library_open) a->library_open = a->auditioning = false;
+        else if (a->mod_arm != MA_MOD_NONE) a->mod_arm = MA_MOD_NONE;   /* Esc disarms, then closes MOD */
+        else if (a->mod_open) a->mod_open = false;
         else if (!pb_eq_key(a, false, true)) {   /* Esc closes the EQ editor first */
             release_all(a);
             if (a->engine) pb_engine_send(a->engine, (pb_event){ .kind = PB_EV_PANIC });
@@ -802,8 +809,15 @@ static void layout(pb_app *a, struct nk_context *ctx, float w, float h) {
           bottom = h >= 1000 ? 220 : h * .21f;
     float row = (h - bar - status - macros - rack - bottom) / 2;
     pb_draw_bar(a, ctx, nk_rect(0, 0, w, bar));
-    if (a->eq_open) pb_draw_eq(a, ctx, nk_rect(0, bar, w, 2 * row));
-    if (!a->eq_open) {
+    /* The MOD and EQ editors take the module rows; the last one opened wins. */
+    static bool mod_was, eq_was;
+    if (a->mod_open && !mod_was) a->eq_open = false;
+    else if (a->eq_open && !eq_was) a->mod_open = false;
+    mod_was = a->mod_open;
+    eq_was = a->eq_open;
+    if (a->mod_open) pb_draw_mod(a, ctx, nk_rect(0, bar, w, 2 * row));
+    else if (a->eq_open) pb_draw_eq(a, ctx, nk_rect(0, bar, w, 2 * row));
+    if (!a->eq_open && !a->mod_open) {
         static const pb_module SOURCES[] = { PB_MOD_VCO1, PB_MOD_VCO2, PB_MOD_SYNC, PB_MOD_RASTER, PB_MOD_MOZAIK, PB_MOD_MIXER };
         for (int i = 0; i < 6; i++) pb_draw_module(a, ctx, SOURCES[i], nk_rect(w / 6 * (float)i, bar, w / 6, row));
         /* Shaping: the filter takes two of seven units. */
@@ -968,8 +982,22 @@ static int smoke(pb_app *a) {
     a->eq_band = 2;
     ma_rack_slot_init(&rack->slot[2], MA_RACK_UTILITY, 2);
     rack->slot[2].param[MA_UTILITY_GAIN_DB] = -3;
+    /* RK3: every source on, and routes into the EQ, the utility's mix and
+     * an LFO's rate, so the MOD editor, the bands and the markers draw. */
+    for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) ma_mod_unit_init(&rack->mod.unit[u], (ma_mod_unit)u);
+    rack->mod.unit[MA_MOD_UNIT_LFO2].param[MA_LFO_SHAPE] = MA_LFO_HOLD;
+    rack->mod.unit[MA_MOD_UNIT_LFO2].param[MA_LFO_SYNC] = MA_DELAY_SYNC_8;
+    rack->mod.route[0] = (ma_mod_route){ 1, MA_MOD_LFO1, MA_EQ_BAND(2, MA_EQ_GAIN_DB), .2f };
+    rack->mod.route[1] = (ma_mod_route){ 1, MA_MOD_FOLLOW, MA_EQ_OUTPUT_DB, -.1f };
+    rack->mod.route[2] = (ma_mod_route){ 2, MA_MOD_NOTEENV, MA_MOD_PARAM_MIX, -.5f };
+    rack->mod.route[3] = (ma_mod_route){ MA_MOD_ID_LFO1, MA_MOD_KNOB1, MA_LFO_RATE_HZ, .3f };
+    rack->mod.route[4] = (ma_mod_route){ 2, MA_MOD_GRAVITACIJA, MA_UTILITY_PAN, .5f };
     a->rack_selected = 0;
     ma_rack_spec rack_start = *rack;
+    if (!ma_rack_spec_valid(rack)) {
+        printf("patchbench smoke: FAILED, the smoke's modulated rack is not a valid spec\n");
+        return 1;
+    }
     unsigned frames = 0;
     static const int WIDTHS[] = { 1920, 2560 };
     wait_probe(a, true);
@@ -1002,6 +1030,14 @@ static int smoke(pb_app *a) {
             smoke_frame(a);
             a->eq_open = false;
             frames += 2;
+            /* RK3: the MOD editor in their place, with the smoke's bus. */
+            if (shots) snprintf(shot_path, sizeof shot_path, "%s/pb-mod-%s-%d.bmp", shots, theme ? "light" : "dark", WIDTHS[s]);
+            a->mod_open = true;
+            smoke_frame(a);
+            smoke_frame(a);
+            a->mod_open = false;
+            smoke_frame(a);
+            frames += 3;
             a->compass_sheet = true;
             wait_probe(a, true);
             a->library_open = true;
@@ -1192,6 +1228,7 @@ int main(int argc, char **argv) {
     a->eq_drag = -1;
     a->eq_range = 12;
     a->eq_analyzer = true;
+    a->mod_route = -1;
     const char *v;
     a->live_lock = !(v = getenv("PB_LIVE_LOCK")) || strcmp(v, "0");
     a->live_pin = !(v = getenv("PB_LIVE_PIN")) || strcmp(v, "0");

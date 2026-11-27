@@ -34,6 +34,98 @@ void ma_reverb_restart(ma_reverb *r);
 [[nodiscard]] ma_frame ma_reverb_tick(ma_reverb *r, float mix, float size, float damping,
     float gate, ma_fx_meter *meter, ma_frame in);
 
+/* The 6 ms linear ramp of the rack and its bus (the voice's smoother
+ * convention), and the freestanding 2^x and log2 x they share. */
+static inline void ma_ramp_snap(ma_smoother *s, float v) {
+    *s = (ma_smoother){ .current = v, .target = v };
+}
+static inline bool ma_ramp_to(ma_smoother *s, float target, uint16_t frames) {
+    if (target == s->target) return false;
+    s->target = target;
+    s->remaining = frames;
+    s->step = (target - s->current) / (float)frames;
+    return true;
+}
+static inline float ma_ramp_next(ma_smoother *s) {
+    if (s->remaining == 0) return s->current;
+    s->current += s->step;
+    if (--s->remaining == 0) s->current = s->target;
+    return s->current;
+}
+static inline void ma_ramp_finish(ma_smoother *s) {
+    s->current = s->target;
+    s->remaining = 0;
+}
+
+/* 2^x for |x| < 126: integer part into the exponent, 2^(f - .5) by its
+ * degree-7 Taylor series in (f - .5) ln 2, error below 1e-8 relative. */
+static inline float ma_exp2_approx(float x) {
+    if (!(x > -126.0f)) x = -126.0f;
+    if (x > 126.0f) x = 126.0f;
+    int32_t i = (int32_t)x;
+    if ((float)i > x) i--;
+    float t = (x - (float)i - .5f) * .693147181f;
+    float p = 1 + t * (1 + t * (.5f + t * (1.0f / 6 + t * (1.0f / 24
+            + t * (1.0f / 120 + t * (1.0f / 720 + t * (1.0f / 5040)))))));
+    union { uint32_t u; float f; } scale = { .u = (uint32_t)(i + 127) << 23 };
+    return p * 1.41421356f * scale.f;
+}
+
+/* log2(x) for a positive normal x: the exponent, plus 2 atanh(z) / ln 2 with
+ * z = (m - 1) / (m + 1) for the mantissa m in [sqrt(1/2), sqrt 2), by its
+ * odd series to z^9; error below 3e-7. */
+static inline float ma_log2_approx(float x) {
+    union { float f; uint32_t u; } v = { .f = x };
+    int32_t e = (int32_t)(v.u >> 23 & 255u) - 127;
+    v.u = (v.u & UINT32_C(0x007fffff)) | UINT32_C(0x3f800000);
+    float m = v.f;
+    if (m > 1.41421356f) {
+        m *= .5f;
+        e++;
+    }
+    float z = (m - 1) / (m + 1), z2 = z * z;
+    float p = z * (1 + z2 * (1.0f / 3 + z2 * (1.0f / 5 + z2 * (1.0f / 7 + z2 * (1.0f / 9)))));
+    return (float)e + p * 2.88539008f;
+}
+
+/* A route bound to its target's range, and the target's value under the
+ * sum of its routes (RKD15): linear values move by sum times the range,
+ * logarithmic ones by that many times the range in octaves, and the result
+ * is clamped to the range. */
+static inline ma_rack_mod ma_mod_bind(const ma_rack_param_info *info, unsigned source, unsigned param,
+                                      unsigned place, unsigned unit) {
+    bool log = info->curve == MA_RACK_LOG;
+    return (ma_rack_mod){
+        .source = (uint8_t)source, .param = (uint8_t)param, .place = (uint8_t)place, .unit = (uint8_t)unit,
+        .log = log, .span = log ? ma_log2_approx(info->maximum / info->minimum) : info->maximum - info->minimum,
+        .minimum = info->minimum, .maximum = info->maximum,
+    };
+}
+static inline float ma_mod_value(const ma_rack_mod *m, float value, float sum) {
+    if (sum == 0.0f) return value;               /* a source at rest moves nothing, bit for bit */
+    float v = m->log ? value * ma_exp2_approx(sum * m->span) : value + sum * m->span;
+    return v < m->minimum ? m->minimum : v > m->maximum ? m->maximum : v;
+}
+
+/* The modulation bus (ma_modbus.c), driven by its rack (RK3).
+ * - valid: the units alone; the routes are checked against the rack's spec.
+ * - apply: between frames; false when nothing in play changed.
+ * - tick: one frame. The sources are evaluated from the state the last
+ *   frame left (so `follow` is one frame late), then the follower hears
+ *   `input`, this frame's rack input.
+ * - settle: every ramp finished, the routes in the spec's order. */
+[[nodiscard]] bool ma_mod_units_valid(const ma_mod_spec *spec);
+void ma_modbus_init(ma_modbus *bus);
+void ma_modbus_apply(ma_modbus *bus, const ma_mod_spec *spec, uint16_t smooth_frames);
+void ma_modbus_settle(ma_modbus *bus);
+void ma_modbus_reset(ma_modbus *bus);
+void ma_modbus_tick(ma_modbus *bus, float sample_rate_hz, float tempo_bpm, uint16_t smooth_frames,
+                    ma_frame input);
+/* The macros as the voice hears them: with the mod wheel and the channel
+ * pressure folded in (ma_controls.c). */
+void ma_macro_effective(const float macro[MA_MACRO_COUNT], float pressure, float wheel,
+                        float effective[MA_MACRO_COUNT]);
+
 void ma_voice_tick_controls(ma_synth *s);
 void ma_voice_snap_controls(ma_synth *s);
 void ma_voice_patch_controls(ma_synth *s, const ma_patch *patch);

@@ -1,7 +1,6 @@
 # Patchbench progress
 
-Updated: 2026-11-12. Plan: `docs/patchbench-plan.md`. Everything below is
-uncommitted.
+Updated: 2026-11-27. Plan: `docs/patchbench-plan.md`.
 
 Patchbench is `build/patchbench` (`make patchbench`), sources in
 `workbench/pb/`, build rules in `workbench/pb/patchbench.mk`. It opens a
@@ -269,3 +268,34 @@ point every five pixels and one trace where both channels are alike.
 
 Not looked at on a display; no audio was opened. `check-patchbench-live`
 and the soak were not run.
+
+## RK3 modulation bus (2026-11-27)
+
+`docs/ma-rack-rk3.md` has the bus itself. In the Patchbench:
+
+- **MOD.** A narrow column at the right of the rack row shows how many
+  routes and sources the rack uses and which source is armed; its button
+  opens the MOD editor over the module rows, as the EQ editor does (the one
+  opened last wins; Esc disarms, then closes).
+- **Sources.** One panel per unit (LFO 1, LFO 2, follower, note envelope)
+  with its switch, its picture and its settings from the core's tables: the
+  LFO's two cycles come from the core's wave function at the bench seed and
+  tempo; the follower and the envelope are traced from the audio meters.
+  Switching a unit off removes the routes from and into it.
+- **Performance.** Four knobs (CC116..119), the mod wheel and the channel
+  pressure of the desk's channel, sent as events and not saved (RKD45).
+  Every source's live value beside it, from the focus channel's meters.
+- **Routes.** Arm a source (click its name), then click any rack value: a
+  block's bar, its mix, an LFO's rate or depth, an envelope time; that makes
+  a route at depth .25, or selects the route there is (RKD44). The route
+  list edits source, target and depth and offers only what fits; "+ route"
+  adds one. A routed bar shows the range its routes can move it over as a
+  band underneath and, with audio on, its live value as a marker.
+- **Structure.** Removing a block removes its routes; removing an EQ band
+  removes the routes into it and moves those into the bands above. One undo
+  step brings both back. Reset empties the bus with the rack.
+
+Gates: `make test-patchbench` (the RT test adds the bus through the
+mailbox, knob, wheel and pressure events per channel, the meters and the
+transport start) and the smoke, which now runs with every unit on and five
+routes and draws the MOD editor in both themes and sizes.

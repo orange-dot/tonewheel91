@@ -719,6 +719,101 @@ static void test_ma_patch_rack(void) {
     FILE *over = tmpfile();
     CHECK(over && !ma_patch_write(over, &capped), "writer accepted two choruses");
     if (over) fclose(over);
+    /* RK3: a rack whose modulation bus is in use is version 10. The units'
+     * settings and the routes follow the blocks; a route names its block by
+     * id and its parameter by the block's own key. */
+    static char mod_text[32768], mod_edited[32768];
+    ma_patch_document mod = wide;
+    ma_mod_unit_init(&mod.rack.mod.unit[MA_MOD_UNIT_LFO1], MA_MOD_UNIT_LFO1);
+    mod.rack.mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_SHAPE] = MA_LFO_HOLD;
+    mod.rack.mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_SYNC] = MA_LFO_SYNC_4;
+    mod.rack.mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_RATE_HZ] = .37f;
+    ma_mod_unit_init(&mod.rack.mod.unit[MA_MOD_UNIT_FOLLOW], MA_MOD_UNIT_FOLLOW);
+    ma_mod_unit_init(&mod.rack.mod.unit[MA_MOD_UNIT_NOTEENV], MA_MOD_UNIT_NOTEENV);
+    mod.rack.mod.unit[MA_MOD_UNIT_NOTEENV].param[MA_NOTEENV_LEGATO] = 1;
+    mod.rack.mod.route[0] = (ma_mod_route){ 5, MA_MOD_LFO1, MA_EQ_BAND(1, MA_EQ_FREQ_HZ), .25f };
+    mod.rack.mod.route[2] = (ma_mod_route){ 26, MA_MOD_NOTEENV, MA_MOD_PARAM_MIX, -.4f };
+    mod.rack.mod.route[3] = (ma_mod_route){ 21, MA_MOD_GRAVITACIJA, MA_SATURATOR_DRIVE, 1 };
+    mod.rack.mod.route[7] = (ma_mod_route){ MA_MOD_ID_LFO1, MA_MOD_KNOB3, MA_LFO_DEPTH, -1 };
+    mod.rack.mod.route[15] = (ma_mod_route){ MA_MOD_ID_NOTEENV, MA_MOD_FOLLOW, MA_NOTEENV_RELEASE_MS, .125f };
+    CHECK(ma_rack_spec_valid(&mod.rack) && patch_text(&mod, mod_text, sizeof mod_text)
+          && !strncmp(mod_text, "mamutanalog_patch=10\n", 21) && strstr(mod_text, "vco.supply=")
+          && strstr(mod_text, "mod.lfo1.shape=hold\n") && strstr(mod_text, "mod.lfo1.sync=4/1\n")
+          && strstr(mod_text, "mod.lfo1.rate_hz=0.370000005\n") && strstr(mod_text, "mod.lfo1.depth=1\n")
+          && !strstr(mod_text, "mod.lfo2.") && strstr(mod_text, "mod.follow.gain_db=20\n")
+          && strstr(mod_text, "mod.noteenv.mode=legato\n")
+          && strstr(mod_text, "mod.route.1.source=lfo1\nmod.route.1.target=5\nmod.route.1.param=band.2.freq_hz\n"
+                              "mod.route.1.depth=0.25\n")
+          && !strstr(mod_text, "mod.route.2.")
+          && strstr(mod_text, "mod.route.3.source=noteenv\nmod.route.3.target=26\nmod.route.3.param=mix\n")
+          && strstr(mod_text, "mod.route.4.source=gravitacija\nmod.route.4.target=21\nmod.route.4.param=drive\n")
+          && strstr(mod_text, "mod.route.8.source=knob3\nmod.route.8.target=lfo1\nmod.route.8.param=depth\n")
+          && strstr(mod_text, "mod.route.16.target=noteenv\nmod.route.16.param=release_ms\nmod.route.16.depth=0.125\n"),
+          "the modulation bus did not write as version 10");
+    back = (ma_patch_document){ 0 };
+    CHECK(read_patch_text(mod_text, &back, &error)
+          && !memcmp(&back.value, &mod.value, sizeof mod.value)
+          && !memcmp(&back.rack, &mod.rack, sizeof mod.rack),
+          "the modulation bus did not round-trip: line %u %s", error.line, error.message);
+    struct { const char *from, *to, *why; } bad10[] = {
+        { "mamutanalog_patch=10", "mamutanalog_patch=9", "version 10" },
+        { "mamutanalog_patch=10", "mamutanalog_patch=11", "invalid or duplicate version" },
+        { "mod.lfo1.shape=hold", "mod.lfo1.shape=sawtooth", "unknown modulation value name" },
+        { "mod.lfo1.sync=4/1", "mod.lfo1.sync=16/1", "unknown modulation value name" },
+        { "mod.lfo1.rate_hz=0.370000005", "mod.lfo1.rate_hz=41", "domain" },
+        { "mod.lfo1.depth=1\n", "", "unit is missing" },
+        { "mod.lfo1.depth=1\n", "mod.lfo1.depth=1\nmod.lfo1.depth=1\n", "duplicate" },
+        { "mod.follow.gain_db", "mod.follow.gain", "unknown modulation key" },
+        { "mod.noteenv.mode=legato", "mod.noteenv.mode=1", "unknown modulation value name" },
+        { "mod.noteenv.mode", "mod.pedal.mode", "unknown modulation key" },
+        { "mod.route.1.source=lfo1", "mod.route.1.source=lfo3", "unknown modulation source" },
+        { "mod.route.1.source=lfo1", "mod.route.1.source=lfo2", "does not fit" },
+        { "mod.route.1.target=5", "mod.route.1.target=77", "target is a unit or the id" },
+        { "mod.route.1.param=band.2.freq_hz", "mod.route.1.param=band.3.freq_hz", "does not fit" },
+        { "mod.route.1.param=band.2.freq_hz", "mod.route.1.param=band.2.type", "does not fit" },
+        { "mod.route.1.param=band.2.freq_hz", "mod.route.1.param=drive", "unknown parameter" },
+        { "mod.route.1.depth=0.25", "mod.route.1.depth=1.5", "depth outside" },
+        { "mod.route.1.depth=0.25\n", "", "route is missing" },
+        { "mod.route.1.target=5\nmod.route.1.param=band.2.freq_hz", "mod.route.1.param=band.2.freq_hz\nmod.route.1.target=5",
+          "target must come before" },
+        { "mod.route.16.", "mod.route.17.", "1..16" },
+        { "mod.route.16.source", "mod.route.16.origin", "unknown modulation key" },
+        { "mod.route.8.source=knob3", "mod.route.8.source=lfo1", "does not fit" },
+        { "mod.route.16.source=follow", "mod.route.16.source=noteenv", "does not fit" },
+        { "mod.route.8.param=depth", "mod.route.8.param=shape", "does not fit" },
+    };
+    for (size_t i = 0; i < sizeof bad10 / sizeof *bad10; i++) {
+        memcpy(mod_edited, mod_text, sizeof mod_text);
+        ma_patch_document doc = { 0 };
+        error = (ma_patch_error){ 0 };
+        bool edited_ok = edit_text(mod_edited, sizeof mod_edited, bad10[i].from, bad10[i].to);
+        CHECK(edited_ok && !read_patch_text(mod_edited, &doc, &error) && strstr(error.message, bad10[i].why),
+              "RK3 case %zu (%s) gave \"%s\"", i, bad10[i].why, error.message);
+    }
+    /* A unit alone, without a block, is still a version 10 file; a route
+     * whose block is gone is not written. */
+    ma_patch_document alone = plain;
+    ma_mod_unit_init(&alone.rack.mod.unit[MA_MOD_UNIT_LFO2], MA_MOD_UNIT_LFO2);
+    back = (ma_patch_document){ 0 };
+    CHECK(patch_text(&alone, mod_text, sizeof mod_text) && !strncmp(mod_text, "mamutanalog_patch=10\n", 21)
+          && !strstr(mod_text, "rack.") && read_patch_text(mod_text, &back, &error)
+          && !memcmp(&back.rack, &alone.rack, sizeof alone.rack),
+          "a unit without a block did not round-trip: line %u %s", error.line, error.message);
+    ma_patch_document orphan = mod;
+    orphan.rack.slot[1] = (ma_rack_slot_spec){ 0 };       /* the saturator route 4 names */
+    FILE *lost = tmpfile();
+    CHECK(lost && !ma_patch_write(lost, &orphan), "writer accepted a route without its block");
+    if (lost) fclose(lost);
+    CHECK(ma_rack_spec_prune_routes(&orphan.rack) == 1 && patch_text(&orphan, mod_text, sizeof mod_text)
+          && !strstr(mod_text, "mod.route.4."), "a pruned rack writes without the route");
+    /* The fullest bus on the longest rack still fits the writer's buffer. */
+    char names[2][32];
+    CHECK(ma_mod_route_names(&mod.rack, &mod.rack.mod.route[0], names[0], sizeof names[0], names[1], sizeof names[1])
+          && !strcmp(names[0], "5") && !strcmp(names[1], "band.2.freq_hz")
+          && !strcmp(ma_mod_source_name(MA_MOD_SWARM), "swarm") && !strcmp(ma_mod_unit_name(MA_MOD_UNIT_FOLLOW), "follow")
+          && !ma_mod_source_name(MA_MOD_SOURCE_COUNT) && !ma_mod_unit_param_name(MA_MOD_UNIT_FOLLOW, 3),
+          "the bus's file names");
+
     /* The longest rack: eight EQs of eight bands with nine-digit values.
      * Its text was 88 bytes past the writer's old 8192-byte buffer. */
     static char full_text[32768];
@@ -736,6 +831,18 @@ static void test_ma_patch_rack(void) {
     CHECK(patch_text(&full, full_text, sizeof full_text) && strlen(full_text) > 8192
           && read_patch_text(full_text, &back, &error) && !memcmp(&back.rack, &full.rack, sizeof full.rack),
           "a full rack of EQs did not round-trip: line %u %s", error.line, error.message);
+    /* With every unit on and all sixteen routes into the last band of each
+     * EQ, the text is the longest a valid rack has. */
+    ma_patch_document fullest = full;
+    for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) ma_mod_unit_init(&fullest.rack.mod.unit[u], (ma_mod_unit)u);
+    for (unsigned j = 0; j < MA_MOD_ROUTES; j++)
+        fullest.rack.mod.route[j] = (ma_mod_route){ j % MA_RACK_SLOTS + 1, MA_MOD_GRAVITACIJA,
+            MA_EQ_BAND(MA_EQ_BANDS - 1, MA_EQ_FREQ_HZ), -.123456789f };
+    back = (ma_patch_document){ 0 };
+    CHECK(patch_text(&fullest, full_text, sizeof full_text) && strlen(full_text) < MA_RACK_TEXT_MAX
+          && read_patch_text(full_text, &back, &error) && !memcmp(&back.rack, &fullest.rack, sizeof fullest.rack),
+          "the fullest rack did not round-trip: %zu bytes, line %u %s", strlen(full_text), error.line, error.message);
+    printf("  fullest rack text: %zu bytes of %d\n", strlen(full_text), MA_RACK_TEXT_MAX);
     CHECK(patch_text(&racked, text, sizeof text), "restore the version 5 text");
 
     static const char *factory[] = { "dubina", "granica", "kolo", "lead", "prizma", "raster", "tepih" };

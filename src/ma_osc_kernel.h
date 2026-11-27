@@ -638,7 +638,11 @@ static void ml_sync_restart(ml_osc_pair *v, const ml_source *in, ml_u64 reset_ph
 
 /* ---- one 8x substep ---- */
 
-/* Both VCOs, sync, cross-mod and noise, mixed. */
+/* Both VCOs, sync, cross-mod and noise, mixed. Always inlined: it runs
+ * eight times a frame, and when RK3 grew the program GCC stopped inlining it
+ * into the scalar engine, which then ran 12 % more instructions a block
+ * (docs/ma-rack-rk3.md, "Performance"). */
+[[gnu::always_inline]]
 static inline ml_f ml_source_substep(ml_osc_pair *v, const ml_source *in) {
     ml_osc *vco1 = &v->vco1, *vco2 = &v->vco2;
     ml_f vco2_step = in->vco2_step;
@@ -774,6 +778,12 @@ static inline void ml_couple(ml_osc_pair *v, const ml_source *in) {
     v->vco2.phase_q48 = ml_u64_if(on, ml_phase_nudge(v->vco2.phase_q48, k2), v->vco2.phase_q48);
 }
 
+/* At width 1, always inlined with the substep: inside its caller the
+ * oscillator pair and its inputs stay in registers, out of line they go
+ * through memory. At width 8 GCC's own choice is the faster one. */
+#if ML_W == 1
+[[gnu::always_inline]]
+#endif
 static inline void ml_source_block(ml_osc_pair *v, const ml_source *in, ml_f source[8]) {
     ml_couple(v, in);
     ml_set_guard_target(&v->vco2, ml_if(in->vco2_hz < in->guard_hz, 1.0f, 0.0f), in);

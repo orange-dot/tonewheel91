@@ -1,8 +1,9 @@
 /* Insert rack: the chain host (RK1), the parametric EQ (RK1b), the utility
  * block, and the RK2 kinds: chorus and reverb (the MA3-2 kernels of
- * ma_effects.c), delay, saturator and compressor. Freestanding C23: no OS,
- * no libm, no allocation. Plan and decisions: docs/ma-rack-plan.md
- * (RKD1..RKD12, RK1b, RK2). */
+ * ma_effects.c), delay, saturator and compressor. RK3: the routes of the
+ * modulation bus (ma_modbus.c) into the blocks' parameters. Freestanding
+ * C23: no OS, no libm, no allocation. Plan and decisions:
+ * docs/ma-rack-plan.md (RKD1..RKD12, RK1b, RK2, RK3). */
 #include <stddef.h>
 
 #include "ma_internal.h"
@@ -201,6 +202,16 @@ bool ma_rack_spec_valid(const ma_rack_spec *spec) {
             if (spec->slot[j].kind != MA_RACK_EMPTY && spec->slot[j].id == spec->slot[i].id)
                 return false;
     }
+    /* The bus: the units, then every route against the blocks above. */
+    if (!ma_mod_units_valid(&spec->mod)) return false;
+    for (unsigned j = 0; j < MA_MOD_ROUTES; j++) {
+        const ma_mod_route *route = &spec->mod.route[j];
+        if (route->source == MA_MOD_NONE) {
+            if (route->target || route->param || route->depth != 0) return false;
+        } else if (!ma_mod_route_fits(spec, route)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -208,7 +219,7 @@ bool ma_rack_spec_empty(const ma_rack_spec *spec) {
     if (!spec) return true;
     for (unsigned i = 0; i < MA_RACK_SLOTS; i++)
         if (spec->slot[i].kind != MA_RACK_EMPTY) return false;
-    return true;
+    return !ma_rack_spec_modulated(spec);
 }
 
 /* --- the session's chorus and reverb as blocks ----------------------------- */
@@ -278,57 +289,7 @@ bool ma_rack_spec_set_effects(ma_rack_spec *spec, ma_chorus_controls c, ma_rever
         && (!r.enabled || ma_rack_spec_set_reverb(spec, r.mix, r.size, r.damping));
 }
 
-/* --- smoothers: the voice's 6 ms linear ramp ------------------------------ */
-
-static void smoother_snap(ma_smoother *s, float v) {
-    *s = (ma_smoother){ .current = v, .target = v };
-}
-static bool smoother_to(ma_smoother *s, float target, uint16_t frames) {
-    if (target == s->target) return false;
-    s->target = target;
-    s->remaining = frames;
-    s->step = (target - s->current) / (float)frames;
-    return true;
-}
-static float smoother_next(ma_smoother *s) {
-    if (s->remaining == 0) return s->current;
-    s->current += s->step;
-    if (--s->remaining == 0) s->current = s->target;
-    return s->current;
-}
-
 /* --- freestanding coefficient math ---------------------------------------- */
-
-/* 2^x for |x| < 126: integer part into the exponent, 2^(f - .5) by its
- * degree-7 Taylor series in (f - .5) ln 2, error below 1e-8 relative. */
-static float exp2_approx(float x) {
-    if (!(x > -126.0f)) x = -126.0f;
-    if (x > 126.0f) x = 126.0f;
-    int32_t i = (int32_t)x;
-    if ((float)i > x) i--;
-    float t = (x - (float)i - .5f) * .693147181f;
-    float p = 1 + t * (1 + t * (.5f + t * (1.0f / 6 + t * (1.0f / 24
-            + t * (1.0f / 120 + t * (1.0f / 720 + t * (1.0f / 5040)))))));
-    union { uint32_t u; float f; } scale = { .u = (uint32_t)(i + 127) << 23 };
-    return p * 1.41421356f * scale.f;
-}
-
-/* log2(x) for a positive normal x: the exponent, plus 2 atanh(z) / ln 2 with
- * z = (m - 1) / (m + 1) for the mantissa m in [sqrt(1/2), sqrt 2), by its
- * odd series to z^9; error below 3e-7. */
-static float log2_approx(float x) {
-    union { float f; uint32_t u; } v = { .f = x };
-    int32_t e = (int32_t)(v.u >> 23 & 255u) - 127;
-    v.u = (v.u & UINT32_C(0x007fffff)) | UINT32_C(0x3f800000);
-    float m = v.f;
-    if (m > 1.41421356f) {
-        m *= .5f;
-        e++;
-    }
-    float z = (m - 1) / (m + 1), z2 = z * z;
-    float p = z * (1 + z2 * (1.0f / 3 + z2 * (1.0f / 5 + z2 * (1.0f / 7 + z2 * (1.0f / 9)))));
-    return (float)e + p * 2.88539008f;
-}
 
 /* tan(pi f / fs) from the repo sine kernel, f clamped to [10 Hz, .45 fs]. */
 static float tan_pi(float hz, float fs) {
@@ -373,18 +334,18 @@ static void band_coefficients(ma_rack_svf *f, const ma_smoother *p, unsigned b, 
     float g = tan_pi(hz, fs), k = 1.0f / q;
     switch (f->type) {
     case MA_EQ_BELL: {
-        float a = exp2_approx(db * (LOG2_10 / 40));
+        float a = ma_exp2_approx(db * (LOG2_10 / 40));
         k = 1.0f / (q * a);
         svf_set(f, g, k, 1, k * (a * a - 1), 0);
         return;
     }
     case MA_EQ_LOW_SHELF: {
-        float a = exp2_approx(db * (LOG2_10 / 40)), root = exp2_approx(db * (LOG2_10 / 80));
+        float a = ma_exp2_approx(db * (LOG2_10 / 40)), root = ma_exp2_approx(db * (LOG2_10 / 80));
         svf_set(f, g / root, k, 1, k * (a - 1), a * a - 1);
         return;
     }
     case MA_EQ_HIGH_SHELF: {
-        float a = exp2_approx(db * (LOG2_10 / 40)), root = exp2_approx(db * (LOG2_10 / 80));
+        float a = ma_exp2_approx(db * (LOG2_10 / 40)), root = ma_exp2_approx(db * (LOG2_10 / 80));
         svf_set(f, g * root, k, a * a, k * (1 - a) * a, 1 - a * a);
         return;
     }
@@ -451,7 +412,7 @@ static bool eq_tick(ma_rack *r, ma_rack_block *b, ma_frame x, ma_frame *out, uin
     b->span = (uint8_t)span;
     const ma_smoother *output = &p[MA_EQ_OUTPUT_DB];
     if (output->current != 0) {
-        float gain = exp2_approx(output->current * (LOG2_10 / 20));
+        float gain = ma_exp2_approx(output->current * (LOG2_10 / 20));
         v[0] *= gain;
         v[1] *= gain;
         any = true;
@@ -475,7 +436,7 @@ static bool utility_tick(ma_rack_block *b, ma_frame x, ma_frame *out) {
     if (pan > 0) l *= 1 - pan;
     else if (pan < 0) r *= 1 + pan;
     if (gain_db != 0) {
-        float g = exp2_approx(gain_db * (LOG2_10 / 20));
+        float g = ma_exp2_approx(gain_db * (LOG2_10 / 20));
         l *= g;
         r *= g;
     }
@@ -594,7 +555,7 @@ static bool delay_tick(ma_rack *r, ma_rack_block *b, ma_frame x, ma_frame *out) 
  * one-pole lowpass at A times the pivot: H = lowpass / A + A (x - lowpass). */
 static void tilt_set(ma_rack_tilt *t, float db, float pivot) {
     t->db = db;
-    t->high = exp2_approx(db * (LOG2_10 / 40));
+    t->high = ma_exp2_approx(db * (LOG2_10 / 40));
     t->low = 1.0f / t->high;
     float g = t->high * pivot;
     t->g = g / (1.0f + g);
@@ -641,14 +602,14 @@ static bool saturator_tick(ma_rack *r, ma_rack_block *b, ma_frame x, ma_frame *o
     }
     if (input_db != s->input_db) {
         s->input_db = input_db;
-        s->input_gain = exp2_approx(input_db * (LOG2_10 / 20));
+        s->input_gain = ma_exp2_approx(input_db * (LOG2_10 / 20));
         s->input_inverse = 1.0f / s->input_gain;
     }
     if (pre_db != s->tilt_pre.db) tilt_set(&s->tilt_pre, pre_db, s->pivot);
     if (post_db != s->tilt_post.db) tilt_set(&s->tilt_post, post_db, s->pivot);
     if (output_db != s->output_db) {
         s->output_db = output_db;
-        s->output_gain = exp2_approx(output_db * (LOG2_10 / 20));
+        s->output_gain = ma_exp2_approx(output_db * (LOG2_10 / 20));
     }
     float v[2] = { x.left, x.right };
     for (int ch = 0; ch < 2; ch++) {
@@ -700,9 +661,9 @@ static bool compressor_tick(ma_rack *r, ma_rack_block *b, ma_frame x, ma_frame *
     c->mean_square = snap(c->mean_square + c->rms_c * (square - c->mean_square));
     float level_db;
     if ((unsigned)pv(b, MA_COMPRESSOR_DETECTOR) == MA_COMPRESSOR_RMS)
-        level_db = c->mean_square > 1e-12f ? log2_approx(c->mean_square) * (.5f * DB_PER_OCTAVE) : FLOOR_DB;
+        level_db = c->mean_square > 1e-12f ? ma_log2_approx(c->mean_square) * (.5f * DB_PER_OCTAVE) : FLOOR_DB;
     else
-        level_db = peak > 1e-6f ? log2_approx(peak) * DB_PER_OCTAVE : FLOOR_DB;
+        level_db = peak > 1e-6f ? ma_log2_approx(peak) * DB_PER_OCTAVE : FLOOR_DB;
     float over = level_db - pv(b, MA_COMPRESSOR_THRESHOLD_DB), knee = pv(b, MA_COMPRESSOR_KNEE_DB);
     float slope = 1.0f / ratio - 1.0f, target;
     if (2 * over <= -knee) target = 0;
@@ -714,7 +675,7 @@ static bool compressor_tick(ma_rack *r, ma_rack_block *b, ma_frame x, ma_frame *
     c->reduction_db = target == 0 && next > -1e-4f ? 0.0f : next;
     float total = c->reduction_db + makeup;
     if (total == 0) return false;
-    float gain = exp2_approx(total * (LOG2_10 / 20));
+    float gain = ma_exp2_approx(total * (LOG2_10 / 20));
     *out = (ma_frame){ x.left * gain, x.right * gain };
     return true;
 }
@@ -727,9 +688,9 @@ static float mix_target(const ma_rack_slot_spec *slot) {
 
 static void block_init(ma_rack_block *b, const ma_rack_slot_spec *slot) {
     *b = (ma_rack_block){ .id = slot->id, .kind = slot->kind, .live = true,
-                          .fade = 0, .fade_target = 1 };
-    smoother_snap(&b->mix, mix_target(slot));
-    for (unsigned i = 0; i < MA_RACK_PARAMS; i++) smoother_snap(&b->param[i], slot->param[i]);
+                          .fade = 0, .fade_target = 1, .enabled = slot->enabled };
+    ma_ramp_snap(&b->mix, mix_target(slot));
+    for (unsigned i = 0; i < MA_RACK_PARAMS; i++) ma_ramp_snap(&b->param[i], slot->param[i]);
     if (slot->kind == MA_RACK_EQ)
         for (unsigned k = 0; k < MA_EQ_BANDS; k++)
             b->svf[k].type = (uint8_t)slot->param[MA_EQ_BAND(k, MA_EQ_TYPE)];
@@ -738,14 +699,15 @@ static void block_init(ma_rack_block *b, const ma_rack_slot_spec *slot) {
 /* Stepped and toggle values jump (the band weights fade them); continuous
  * values ramp. */
 static void block_retarget(ma_rack_block *b, const ma_rack_slot_spec *slot, uint16_t frames) {
-    (void)smoother_to(&b->mix, mix_target(slot), frames);
+    (void)ma_ramp_to(&b->mix, mix_target(slot), frames);
+    b->enabled = slot->enabled;
     unsigned count = ma_rack_param_count(b->kind);
     for (unsigned i = 0; i < count; i++) {
         ma_rack_param_info info = { 0 };
         (void)info_at(b->kind, i, &info);
         if (info.curve == MA_RACK_STEPPED || info.curve == MA_RACK_TOGGLE) {
-            if (b->param[i].target != slot->param[i]) smoother_snap(&b->param[i], slot->param[i]);
-        } else if (smoother_to(&b->param[i], slot->param[i], frames)) {
+            if (b->param[i].target != slot->param[i]) ma_ramp_snap(&b->param[i], slot->param[i]);
+        } else if (ma_ramp_to(&b->param[i], slot->param[i], frames)) {
             b->moving = true;
         }
     }
@@ -769,6 +731,7 @@ void ma_rack_init(ma_rack *r, float sample_rate_hz) {
     r->fade_step = 1.0f / (float)(uint32_t)fade;
     r->tempo_bpm = TEMPO_DEFAULT;
     r->fx.ceiling = MA_RACK_FX_CEILING;
+    ma_modbus_init(&r->mod);
     /* The lines keep whatever they hold: a restart makes it unreadable. */
     r->chorus.length = ma_chorus_length(r->sample_rate_hz);
     r->chorus.controls = (ma_chorus_controls){ 0 };
@@ -815,6 +778,55 @@ void ma_rack_reset(ma_rack *r) {
     }
     ma_chorus_restart(&r->chorus);
     ma_reverb_restart(&r->reverb);
+    ma_modbus_reset(&r->mod);
+}
+
+/* Bind the bus's places to what they move (RK3): each live block gets the
+ * routes into it, sorted by parameter so that one target's routes are
+ * neighbours, and the bus gets the routes into its units' own settings. A
+ * route whose block is not in the chain yet does nothing until it is. */
+static void resolve(ma_rack *r) {
+    ma_modbus *bus = &r->mod;
+    unsigned live = live_count(r);
+    bool mixed[MA_RACK_SLOTS];
+    for (unsigned k = 0; k < live; k++) {
+        mixed[k] = r->block[k].mix_routed;
+        r->block[k].mod_count = 0;
+        r->block[k].mix_routed = false;
+    }
+    bus->self_count = 0;
+    bus->stale = false;
+    for (unsigned at = 0; at < MA_MOD_ROUTES; at++) {
+        const ma_mod_route *route = &bus->place[at].route;
+        if (route->source == MA_MOD_NONE) continue;
+        ma_rack_param_info info = { 0 };
+        if (route->target >= MA_MOD_ID_LFO1 && route->target <= MA_MOD_ID_NOTEENV) {
+            unsigned unit = route->target - MA_MOD_ID_LFO1;
+            if (ma_mod_unit_param_info_at((ma_mod_unit)unit, route->param, &info))
+                bus->self[bus->self_count++] = ma_mod_bind(&info, route->source, route->param, at, unit);
+            continue;
+        }
+        unsigned k = 0;
+        while (k < live && r->block[k].id != route->target) k++;
+        if (k == live) continue;
+        ma_rack_block *b = &r->block[k];
+        if (route->param == MA_MOD_PARAM_MIX) {
+            info = (ma_rack_param_info){ 0, 1, 0, MA_RACK_LINEAR };
+            b->mix_routed = true;
+        } else if (!info_at(b->kind, route->param, &info)
+                   || (info.curve != MA_RACK_LINEAR && info.curve != MA_RACK_LOG)) {
+            continue;
+        }
+        unsigned n = b->mod_count++;
+        while (n > 0 && b->mod[n - 1].param > route->param) {
+            b->mod[n] = b->mod[n - 1];
+            n--;
+        }
+        b->mod[n] = ma_mod_bind(&info, route->source, route->param, at, 0);
+    }
+    /* A block's first route into its mix finds it on or off, not between. */
+    for (unsigned k = 0; k < live; k++)
+        if (r->block[k].mix_routed && !mixed[k]) r->block[k].held = r->block[k].enabled ? 1.0f : 0.0f;
 }
 
 /* Adopt the pending chain: same id and kind carry their block over (state
@@ -858,6 +870,7 @@ static void adopt(ma_rack *r) {
     copy_bytes(r->block, r->staging, sizeof r->block);
     r->has_pending = false;
     r->adoptions++;
+    resolve(r);
 }
 
 static void maybe_adopt(ma_rack *r) {
@@ -923,42 +936,28 @@ bool ma_rack_apply(ma_rack *r, const ma_rack_spec *spec) {
             b->fade_target = 0;
         }
     }
+    /* The bus takes its part of the spec in the same call, so a route and
+     * its block arrive together (RKD36). */
+    ma_modbus_apply(&r->mod, &spec->mod, r->smooth_frames);
     if (!structural) {
         r->has_pending = false;
+        resolve(r);
         return true;
     }
     r->structural_changes++;
     r->has_pending = true;
     maybe_adopt(r);
+    resolve(r);
     return true;
 }
 
-static ma_frame block_tick(ma_rack *r, ma_rack_block *b, ma_frame x) {
-    float mix = smoother_next(&b->mix);
-    if (b->fade < b->fade_target) {
-        b->fade += r->fade_step;
-        if (b->fade >= b->fade_target) b->fade = b->fade_target;
-    } else if (b->fade > b->fade_target) {
-        b->fade -= r->fade_step;
-        if (b->fade <= b->fade_target) b->fade = b->fade_target;
-    }
-    /* Advance the ramps; note which EQ bands moved (their coefficients are
-     * recomputed this frame, the final one included). */
-    uint64_t moved = 0;
-    if (b->moving) {
-        bool still = false;
-        unsigned count = ma_rack_param_count(b->kind);
-        for (unsigned i = 0; i < count; i++) {
-            if (!b->param[i].remaining) continue;
-            (void)smoother_next(&b->param[i]);
-            still |= b->param[i].remaining != 0;
-            if (b->kind == MA_RACK_EQ && i >= MA_EQ_FIRST_BAND)
-                moved |= UINT64_C(1) << ((i - MA_EQ_FIRST_BAND) / MA_EQ_BAND_FIELDS);
-        }
-        b->moving = still;
-    }
-    float m = mix * b->fade;
-    if (m == 0.0f) {
+/* A block's DSP at mix m (the slot's mix times its structural fade) with
+ * the values its parameters hold now. `keep` is set by a live route into
+ * the mix: the block then keeps running through a mix of zero, where it
+ * hands its input on untouched, instead of dropping its history. */
+[[gnu::always_inline]] static inline ma_frame block_run(ma_rack *r, ma_rack_block *b, ma_frame x, float m,
+                                                        bool keep, uint64_t moved) {
+    if (m == 0.0f && !keep) {
         clear_all(r, b);
         return x;
     }
@@ -989,10 +988,92 @@ static ma_frame block_tick(ma_rack *r, ma_rack_block *b, ma_frame x) {
         return x;
     }
     if (m == 1.0f) return wet;
+    if (m == 0.0f) return x;
     return (ma_frame){ x.left + m * (wet.left - x.left), x.right + m * (wet.right - x.right) };
 }
 
+/* The same frame with the bus's routes in play (RKD15, RKD16): each routed
+ * parameter's ramped value gives way, for this frame's DSP, to the value
+ * the sum of its routes moves it to. A route at depth zero adds nothing and
+ * leaves its parameter alone (RKD18), so a block whose routes are all at
+ * zero takes the path below with its own values. */
+[[gnu::noinline]] static ma_frame block_modulated(ma_rack *r, ma_rack_block *b, ma_frame x, float mix,
+                                                  uint64_t moved) {
+    const ma_modbus *bus = &r->mod;
+    float authored[MA_MOD_ROUTES];
+    uint8_t param[MA_MOD_ROUTES];
+    unsigned changed = 0;
+    bool keep = false;
+    for (unsigned i = 0; i < b->mod_count;) {
+        const ma_rack_mod *first = &b->mod[i];
+        float sum = 0;
+        bool any = false;
+        for (; i < b->mod_count && b->mod[i].param == first->param; i++) {
+            float depth = bus->place[b->mod[i].place].depth.current;
+            if (depth == 0) continue;
+            sum += depth * bus->value[b->mod[i].source];
+            any = true;
+        }
+        if (!any) continue;
+        if (first->param == MA_MOD_PARAM_MIX) {
+            /* A disabled block's mix does not come back through a route:
+             * the route's share follows the switch over the ramp time. */
+            float want = b->enabled ? 1.0f : 0.0f, step = 1.0f / (float)r->smooth_frames;
+            if (b->held < want) b->held = b->held + step >= want ? want : b->held + step;
+            else if (b->held > want) b->held = b->held - step <= want ? want : b->held - step;
+            mix = ma_mod_value(first, mix, sum * b->held);
+            keep = b->held != 0;
+            continue;
+        }
+        authored[changed] = b->param[first->param].current;
+        param[changed++] = first->param;
+        b->param[first->param].current = ma_mod_value(first, b->param[first->param].current, sum);
+        if (b->kind == MA_RACK_EQ && first->param >= MA_EQ_FIRST_BAND)
+            moved |= UINT64_C(1) << ((first->param - MA_EQ_FIRST_BAND) / MA_EQ_BAND_FIELDS);
+    }
+    ma_frame y = block_run(r, b, x, mix * b->fade, keep, moved);
+    for (unsigned n = 0; n < changed; n++) b->param[param[n]].current = authored[n];
+    return y;
+}
+
+static ma_frame block_tick(ma_rack *r, ma_rack_block *b, ma_frame x) {
+    float mix = ma_ramp_next(&b->mix);
+    if (b->fade < b->fade_target) {
+        b->fade += r->fade_step;
+        if (b->fade >= b->fade_target) b->fade = b->fade_target;
+    } else if (b->fade > b->fade_target) {
+        b->fade -= r->fade_step;
+        if (b->fade <= b->fade_target) b->fade = b->fade_target;
+    }
+    /* Advance the ramps; note which EQ bands moved (their coefficients are
+     * recomputed this frame, the final one included). */
+    uint64_t moved = 0;
+    if (b->moving) {
+        bool still = false;
+        unsigned count = ma_rack_param_count(b->kind);
+        for (unsigned i = 0; i < count; i++) {
+            if (!b->param[i].remaining) continue;
+            (void)ma_ramp_next(&b->param[i]);
+            still |= b->param[i].remaining != 0;
+            if (b->kind == MA_RACK_EQ && i >= MA_EQ_FIRST_BAND)
+                moved |= UINT64_C(1) << ((i - MA_EQ_FIRST_BAND) / MA_EQ_BAND_FIELDS);
+        }
+        b->moving = still;
+    }
+    if (b->mod_count && r->mod.active) return block_modulated(r, b, x, mix, moved);
+    return block_run(r, b, x, mix * b->fade, false, moved);
+}
+
+/* The bus's frame: its sources from what the last frame left, then the
+ * follower hears this frame's input (RKD13). A place that changed hands is
+ * bound again before any block reads the bus. */
+[[gnu::noinline]] static void bus_tick(ma_rack *r, ma_frame x) {
+    ma_modbus_tick(&r->mod, r->sample_rate_hz, r->tempo_bpm, r->smooth_frames, x);
+    if (r->mod.stale) resolve(r);
+}
+
 ma_frame ma_rack_tick(ma_rack *r, ma_frame x) {
+    if (r->mod.busy) bus_tick(r, x);
     unsigned n = live_count(r);
     for (unsigned k = 0; k < n; k++) x = block_tick(r, &r->block[k], x);
     if (r->has_pending) maybe_adopt(r);
@@ -1019,7 +1100,7 @@ static bool weights_moving(const ma_rack_block *b) {
 }
 
 bool ma_rack_moving(const ma_rack *r) {
-    if (r->has_pending) return true;
+    if (r->has_pending || r->mod.moving || r->mod.waiting) return true;
     unsigned n = live_count(r);
     for (unsigned k = 0; k < n; k++) {
         const ma_rack_block *b = &r->block[k];
@@ -1030,11 +1111,6 @@ bool ma_rack_moving(const ma_rack *r) {
         if (b->fade != 0 && b->mix.current != 0 && weights_moving(b)) return true;
     }
     return false;
-}
-
-static void smoother_finish(ma_smoother *s) {
-    s->current = s->target;
-    s->remaining = 0;
 }
 
 /* Settle the band weights at their targets too, so a render starts with
@@ -1059,8 +1135,8 @@ void ma_rack_settle(ma_rack *r) {
         for (unsigned k = 0; k < n; k++) {
             ma_rack_block *b = &r->block[k];
             b->fade = b->fade_target;
-            smoother_finish(&b->mix);
-            for (unsigned i = 0; i < MA_RACK_PARAMS; i++) smoother_finish(&b->param[i]);
+            ma_ramp_finish(&b->mix);
+            for (unsigned i = 0; i < MA_RACK_PARAMS; i++) ma_ramp_finish(&b->param[i]);
             b->moving = false;
             b->gate = 1;                 /* in place: the lines take the input whole */
             settle_weights(b);
@@ -1071,6 +1147,10 @@ void ma_rack_settle(ma_rack *r) {
         }
         if (r->has_pending) adopt(r);   /* new blocks then settle on pass 2 */
     }
+    ma_modbus_settle(&r->mod);
+    resolve(r);
+    unsigned n = live_count(r);
+    for (unsigned k = 0; k < n; k++) r->block[k].held = r->block[k].enabled ? 1.0f : 0.0f;
 }
 
 /* --- block-wise processing (RKD25) ----------------------------------------- */
@@ -1118,7 +1198,7 @@ static bool eq_block(ma_rack *r, ma_rack_block *b, ma_frame *frames, size_t n) {
     float m = b->mix.current * b->fade;
     b->span = (uint8_t)count;
     if (!active && out_db == 0) return true;          /* eq_tick: untouched */
-    float gain = out_db != 0 ? exp2_approx(out_db * (LOG2_10 / 20)) : 1;
+    float gain = out_db != 0 ? ma_exp2_approx(out_db * (LOG2_10 / 20)) : 1;
     ma_frame wet[RUN];
     float saved[MA_EQ_BANDS][4];
     for (size_t at = 0; at < n; at += RUN) {
@@ -1170,13 +1250,19 @@ void ma_rack_process(ma_rack *r, ma_frame *frames, const bool *skip, size_t n, b
     if (!r || !n) return;
     bool skipped = false;
     for (size_t i = 0; skip && i < n; i++) skipped |= skip[i];
-    if (!lanes || r->has_pending || skipped) {
+    /* Frame by frame while a route is in play or the bus is in motion: the
+     * blocks then read the bus's values of each frame. */
+    if (!lanes || r->has_pending || skipped || r->mod.active || r->mod.moving || r->mod.waiting) {
         for (size_t i = 0; i < n; i++)
             if (!skip || !skip[i]) frames[i] = ma_rack_tick(r, frames[i]);
         return;
     }
     /* No adoption can fall inside the run (nothing is pending), and blocks
-     * share no state, so block after block gives the frame-after-frame bits. */
+     * share no state, so block after block gives the frame-after-frame bits.
+     * A bus with a unit on and no route at work ticks through the run
+     * first: nothing reads it, and its sources stay where n frames put them. */
+    if (r->mod.busy)
+        for (size_t i = 0; i < n; i++) bus_tick(r, frames[i]);
     unsigned live = live_count(r);
     for (unsigned k = 0; k < live; k++) {
         ma_rack_block *b = &r->block[k];

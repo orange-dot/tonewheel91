@@ -182,8 +182,8 @@ static uint64_t run_script(const char *name, const ma_patch start_patch[PB_CHANN
             case S_PLAY: pb_engine_send(e, (pb_event){ .kind = PB_EV_SEQ_PLAY }); break;
             case S_STOP: pb_engine_send(e, (pb_event){ .kind = PB_EV_SEQ_STOP }); break;
             case S_PANIC: pb_engine_send(e, (pb_event){ .kind = PB_EV_PANIC }); break;
-            case S_ON: pb_engine_send(e, (pb_event){ PB_EV_NOTE_ON, s->note, s->velocity, s->channel }); break;
-            case S_OFF: pb_engine_send(e, (pb_event){ PB_EV_NOTE_OFF, s->note, 0, s->channel }); break;
+            case S_ON: pb_engine_send(e, (pb_event){ PB_EV_NOTE_ON, s->note, s->velocity, s->channel, 0 }); break;
+            case S_OFF: pb_engine_send(e, (pb_event){ PB_EV_NOTE_OFF, s->note, 0, s->channel, 0 }); break;
             case S_PATCH:
                 patch[c].filter_cutoff_hz = s->value;
                 pb_engine_set_patch(e, c, &patch[c]);
@@ -484,6 +484,36 @@ static void test_rack(void) {
           "a channel's rack reached another channel");
     for (unsigned c = 0; c < PB_CHANNELS; c++)
         CHECK(e->channel[c].pool->pool.rack == &e->channel[c].rack, "channel %u's pool is not attached to its rack", c + 1);
+
+    /* RK3: the bus travels in the rack's mailbox value; knobs, wheel and
+     * pressure are events on the ring, each to its own channel; the meters
+     * report the focus channel's sources; a transport start resets the
+     * synced LFOs. */
+    ma_rack_spec bus = active[0];
+    ma_mod_unit_init(&bus.mod.unit[MA_MOD_UNIT_LFO1], MA_MOD_UNIT_LFO1);
+    bus.mod.unit[MA_MOD_UNIT_LFO1].param[MA_LFO_SYNC] = MA_DELAY_SYNC_4;
+    bus.mod.route[0] = (ma_mod_route){ 1, MA_MOD_KNOB2, MA_EQ_BAND(0, MA_EQ_GAIN_DB), .25f };
+    bus.mod.route[1] = (ma_mod_route){ 1, MA_MOD_SWARM, MA_MOD_PARAM_MIX, -.5f };
+    CHECK(ma_rack_spec_valid(&bus), "the bus spec is valid");
+    pb_engine_set_rack(e, 2, &bus);
+    pb_engine_focus(e, 2);
+    pb_engine_send(e, (pb_event){ .kind = PB_EV_KNOB, .note = 1, .channel = 2, .value = .75f });
+    pb_engine_send(e, (pb_event){ .kind = PB_EV_KNOB, .note = 3, .channel = 1, .value = .5f });
+    pb_engine_send(e, (pb_event){ .kind = PB_EV_WHEEL, .channel = 2, .value = .4f });
+    pb_engine_send(e, (pb_event){ .kind = PB_EV_PRESSURE, .channel = 2, .value = .2f });
+    for (unsigned k = 0; k < 4; k++) pb_rt_process(e, out, PERIOD);
+    pb_rt_publish(e, 0, 1, 0);
+    rack = &e->channel[2].rack;
+    pb_meters m = pb_engine_read(e);
+    CHECK(rack->mod.place[0].route.source == MA_MOD_KNOB2 && rack->mod.active, "the bus reached the audio thread");
+    CHECK(rack->mod.value[MA_MOD_KNOB2] == .75f && e->channel[1].rack.mod.value[MA_MOD_KNOB4] == .5f
+          && e->channel[2].rack.mod.value[MA_MOD_KNOB4] == 0, "a knob reached its own channel only");
+    CHECK(rack->mod.value[MA_MOD_WHEEL] == .4f && rack->mod.value[MA_MOD_PRESSURE] == .2f
+          && rack->mod.value[MA_MOD_SWARM] == .5f * .4f, "wheel and pressure reached the bus through the pool");
+    CHECK(m.mod_active && m.mod_value[MA_MOD_KNOB2] == .75f && m.focus == 2, "the meters show the focus channel's bus");
+    pb_engine_send(e, (pb_event){ .kind = PB_EV_SEQ_PLAY });
+    pb_rt_process(e, out, 1);
+    CHECK(rack->mod.lfo[0].phase == rack->mod.lfo[0].step, "a transport start reset the synced LFO (one frame since)");
     pb_engine_destroy(e);
 }
 

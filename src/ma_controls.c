@@ -131,21 +131,27 @@ static ma_identity resolve_identity(float gravitacija, float bloom,
     return identity;
 }
 
+/* The performance overlays: channel pressure into Gravitacija and Ruin, the
+ * mod wheel into Bloom and Swarm. The rack's modulation bus reads the same
+ * values (RKD14). */
+void ma_macro_effective(const float macro[MA_MACRO_COUNT], float pressure, float wheel,
+                        float effective[MA_MACRO_COUNT]) {
+    effective[MA_MACRO_GRAVITACIJA] = clamp_signal(
+        macro[MA_MACRO_GRAVITACIJA] + 0.45f * pressure, 0.0f, 1.0f);
+    effective[MA_MACRO_BLOOM] = clamp_signal(
+        macro[MA_MACRO_BLOOM] + 0.35f * wheel, 0.0f, 1.0f);
+    effective[MA_MACRO_HEAT] = macro[MA_MACRO_HEAT];
+    effective[MA_MACRO_RUIN] = clamp_signal(
+        macro[MA_MACRO_RUIN] + 0.35f * pressure, 0.0f, 1.0f);
+    effective[MA_MACRO_SWARM] = clamp_signal(
+        macro[MA_MACRO_SWARM] + 0.50f * wheel, 0.0f, 1.0f);
+}
+
 static void resolve_effective_identity(ma_synth *s) {
-    float gravitacija = clamp_signal(
-        s->macro[MA_MACRO_GRAVITACIJA] + 0.45f * s->channel_pressure,
-        0.0f, 1.0f);
-    float bloom = clamp_signal(
-        s->macro[MA_MACRO_BLOOM] + 0.35f * s->mod_wheel,
-        0.0f, 1.0f);
-    float heat = s->macro[MA_MACRO_HEAT];
-    float ruin = clamp_signal(
-        s->macro[MA_MACRO_RUIN] + 0.35f * s->channel_pressure,
-        0.0f, 1.0f);
-    float swarm = clamp_signal(
-        s->macro[MA_MACRO_SWARM] + 0.50f * s->mod_wheel,
-        0.0f, 1.0f);
-    s->identity = resolve_identity(gravitacija, bloom, heat, ruin, swarm);
+    float m[MA_MACRO_COUNT];
+    ma_macro_effective(s->macro, s->channel_pressure, s->mod_wheel, m);
+    s->identity = resolve_identity(m[MA_MACRO_GRAVITACIJA], m[MA_MACRO_BLOOM], m[MA_MACRO_HEAT],
+                                   m[MA_MACRO_RUIN], m[MA_MACRO_SWARM]);
 }
 
 static ma_render_controls target_render_controls(const ma_synth *s) {

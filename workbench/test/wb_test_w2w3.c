@@ -565,6 +565,26 @@ static void test_patch_chain(void) {
           && wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e) && !memcmp(&doc.rack, &own, sizeof own));
     CHECK(wb_patch_parent_rack(dir, &ro, &parent, &parent_rack, &e)
           && !memcmp(&parent_rack, &racked.rack, sizeof parent_rack));
+    /* RK3: a child's rack with its modulation bus in use is wbpatch=4; its
+     * mod.* keys follow the rack.<n>.* keys and round-trip with them. An
+     * older header refuses them. */
+    ro.rack.slot[0] = racked.rack.slot[0];
+    ma_mod_unit_init(&ro.rack.mod.unit[MA_MOD_UNIT_LFO1], MA_MOD_UNIT_LFO1);
+    ro.rack.mod.route[0] = (ma_mod_route){ 4, MA_MOD_LFO1, MA_EQ_BAND(0, MA_EQ_FREQ_HZ), .25f };
+    ro.rack.mod.route[1] = (ma_mod_route){ 9, MA_MOD_KNOB2, MA_MOD_PARAM_MIX, -.5f };
+    ma_rack_spec modulated = ro.rack;
+    char *text = nullptr;
+    size_t length = 0;
+    CHECK(ma_rack_spec_valid(&modulated) && wb_patch_write_overrides(path, &ro, &e)
+          && wb_read_file(path, &text, &length) && !strncmp(text, "wbpatch=4\n", 10)
+          && strstr(text, "mod.lfo1.rate_hz=1\n") && strstr(text, "mod.route.2.param=mix\n"));
+    CHECK(wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e) && !memcmp(&doc.rack, &modulated, sizeof modulated));
+    if (text) {
+        text[8] = '3';
+        CHECK(wb_write_file_atomic(path, text, length) && !wb_patch_load(dir, "patches/rown.wbpatch", &doc, &e)
+              && strstr(e.message, "wbpatch=4"));
+        free(text);
+    }
     cleanup(dir);
 }
 

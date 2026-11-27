@@ -1,7 +1,7 @@
 #ifndef MA_PATCH_FILE_H
 #define MA_PATCH_FILE_H
 
-/* Hosted Mamut Analog patch text (versions 1..9) and its editor-facing field
+/* Hosted Mamut Analog patch text (versions 1..10) and its editor-facing field
  * catalog.  The freestanding core knows only the concrete ma_patch value. */
 
 #include <stdbool.h>
@@ -17,7 +17,8 @@ typedef struct {
     ma_patch value;
     /* Version 5: the insert rack as optional rack.<n>.* keys (n = 1..8,
      * docs/ma-rack-plan.md RKD12). Empty when the file has none. Version 9:
-     * the RK2 kinds (chorus, reverb, delay, saturator, compressor). */
+     * the RK2 kinds (chorus, reverb, delay, saturator, compressor). Version
+     * 10: the rack's modulation bus as mod.* keys (RKD20). */
     ma_rack_spec rack;
 } ma_patch_document;
 
@@ -54,24 +55,51 @@ bool ma_patch_save(const char *path, const ma_patch_document *document,
  * type, a delay's sync: "free", "1/32", "1/16t" ... "1/1", a compressor's
  * detector: "peak", "rms"), indexed by value; nullptr for a numeric one. */
 [[nodiscard]] const char *const *ma_rack_param_words(ma_rack_kind kind, unsigned index, unsigned *count);
-/* True when every block is an EQ or a utility: what patch version 5 to 8
- * and wbpatch=2 can carry. The RK2 kinds need version 9 and wbpatch=3. */
+/* True when every block is an EQ or a utility and the bus is not in use:
+ * what patch version 5 to 8 and wbpatch=2 can carry. The RK2 kinds need
+ * version 9 and wbpatch=3, the modulation bus (ma_rack_spec_modulated)
+ * version 10 and wbpatch=4. */
 [[nodiscard]] bool ma_rack_spec_basic(const ma_rack_spec *rack);
+
+/* The bus's file names (RK3): a source ("lfo1", "follow", "knob3",
+ * "gravitacija", "wheel" ...), a unit ("lfo1", "lfo2", "follow", "noteenv"),
+ * a unit's setting ("rate_hz", "attack_ms", "mode") and, for a setting
+ * written as a word, its words (an LFO's shape and sync, the noteenv's mode:
+ * "retrigger", "legato"). nullptr when out of range. */
+[[nodiscard]] const char *ma_mod_source_name(ma_mod_source source);
+[[nodiscard]] const char *ma_mod_unit_name(ma_mod_unit unit);
+[[nodiscard]] const char *ma_mod_unit_param_name(ma_mod_unit unit, unsigned index);
+[[nodiscard]] const char *const *ma_mod_unit_param_words(ma_mod_unit unit, unsigned index, unsigned *count);
+/* A route's target as the file writes it: the block's id or a unit's name
+ * into `target`, the parameter's name ("band.2.freq_hz", "mix", "rate_hz")
+ * into `param`. False when the route does not fit `rack`. */
+bool ma_mod_route_names(const ma_rack_spec *rack, const ma_mod_route *route, char *target, size_t target_size,
+                        char *param, size_t param_size);
 
 /* The rack.<n>.* key syntax, shared by .mapatch v5 and .wbpatch: feed every
  * rack key to ma_rack_read_key, then call ma_rack_read_finish once. The
  * kind must come first in its slot; every key of an occupied slot is
- * required once. */
+ * required once. The same two calls take the bus's keys (version 10,
+ * wbpatch=4), which follow the blocks they name:
+ *   mod.<unit>.<setting>           every setting of a unit that has one
+ *   mod.route.<n>.source           n = 1..16; source, target and param by
+ *   mod.route.<n>.target           name, the target before its param;
+ *   mod.route.<n>.param            a block is named by its id
+ *   mod.route.<n>.depth */
 typedef struct {
     struct { bool kind, id, enabled, mix; uint64_t params; } slot[MA_RACK_SLOTS];
+    struct { uint8_t params; } unit[MA_MOD_UNIT_COUNT];
+    struct { bool source, target, param, depth; } route[MA_MOD_ROUTES];
     bool basic_only;               /* the file's version predates the RK2 kinds */
+    bool unmodulated;              /* the file's version predates the modulation bus */
 } ma_rack_reader;
 bool ma_rack_read_key(ma_rack_spec *rack, ma_rack_reader *reader, const char *key,
                       const char *value, const char **why);
 bool ma_rack_read_finish(const ma_rack_spec *rack, const ma_rack_reader *reader, const char **why);
-/* The rack's keys, one per line; the length, or -1 when it does not fit or
- * the rack is invalid. MA_RACK_TEXT_MAX holds any valid rack: eight EQs of
- * eight bands, the longest, come to about 8.3 kB. */
+/* The rack's keys, one per line, the bus's after the blocks'; the length, or
+ * -1 when it does not fit or the rack is invalid. MA_RACK_TEXT_MAX holds any
+ * valid rack: eight EQs of eight bands, the longest, come to about 8.3 kB,
+ * and a full bus to about 2.5 kB more. */
 enum { MA_RACK_TEXT_MAX = 16384 };
 int ma_rack_format(const ma_rack_spec *rack, char *out, size_t size);
 

@@ -193,6 +193,42 @@ static const char *const *const PARAM_NAMES[MA_RACK_KIND_COUNT] = {
     [MA_RACK_REVERB] = REVERB_PARAM_NAMES, [MA_RACK_DELAY] = DELAY_PARAM_NAMES,
     [MA_RACK_SATURATOR] = SATURATOR_PARAM_NAMES, [MA_RACK_COMPRESSOR] = COMPRESSOR_PARAM_NAMES,
 };
+/* The modulation bus (version 10, RKD20). */
+static const char *const MOD_SOURCE_NAMES[MA_MOD_SOURCE_COUNT] = {
+    [MA_MOD_NONE] = "none", [MA_MOD_LFO1] = "lfo1", [MA_MOD_LFO2] = "lfo2", [MA_MOD_FOLLOW] = "follow",
+    [MA_MOD_NOTEENV] = "noteenv", [MA_MOD_KNOB1] = "knob1", [MA_MOD_KNOB2] = "knob2", [MA_MOD_KNOB3] = "knob3",
+    [MA_MOD_KNOB4] = "knob4", [MA_MOD_GRAVITACIJA] = "gravitacija", [MA_MOD_BLOOM] = "bloom",
+    [MA_MOD_HEAT] = "heat", [MA_MOD_RUIN] = "ruin", [MA_MOD_SWARM] = "swarm", [MA_MOD_WHEEL] = "wheel",
+    [MA_MOD_PRESSURE] = "pressure",
+};
+static const char *const LFO_PARAM_NAMES[MA_LFO_PARAM_COUNT] = {
+    [MA_LFO_SHAPE] = "shape", [MA_LFO_SYNC] = "sync", [MA_LFO_RATE_HZ] = "rate_hz", [MA_LFO_DEPTH] = "depth",
+};
+static const char *const FOLLOW_PARAM_NAMES[MA_FOLLOW_PARAM_COUNT] = {
+    [MA_FOLLOW_ATTACK_MS] = "attack_ms", [MA_FOLLOW_RELEASE_MS] = "release_ms", [MA_FOLLOW_GAIN_DB] = "gain_db",
+};
+static const char *const NOTEENV_PARAM_NAMES[MA_NOTEENV_PARAM_COUNT] = {
+    [MA_NOTEENV_ATTACK_MS] = "attack_ms", [MA_NOTEENV_DECAY_MS] = "decay_ms", [MA_NOTEENV_SUSTAIN] = "sustain",
+    [MA_NOTEENV_RELEASE_MS] = "release_ms", [MA_NOTEENV_LEGATO] = "mode",
+};
+static const char *const *const UNIT_PARAM_NAMES[MA_MOD_UNIT_COUNT] = {
+    [MA_MOD_UNIT_LFO1] = LFO_PARAM_NAMES, [MA_MOD_UNIT_LFO2] = LFO_PARAM_NAMES,
+    [MA_MOD_UNIT_FOLLOW] = FOLLOW_PARAM_NAMES, [MA_MOD_UNIT_NOTEENV] = NOTEENV_PARAM_NAMES,
+};
+static const char *const LFO_SHAPE_NAMES[MA_LFO_SHAPE_COUNT] = {
+    [MA_LFO_SINE] = "sine", [MA_LFO_TRIANGLE] = "triangle", [MA_LFO_SAW] = "saw", [MA_LFO_SQUARE] = "square",
+    [MA_LFO_HOLD] = "hold", [MA_LFO_RANDOM] = "random",
+};
+/* The delay's note values, then two, four and eight whole notes. */
+static const char *const LFO_SYNC_NAMES[MA_LFO_SYNC_COUNT] = {
+    [MA_DELAY_SYNC_FREE] = "free", [MA_DELAY_SYNC_32] = "1/32", [MA_DELAY_SYNC_16T] = "1/16t",
+    [MA_DELAY_SYNC_16] = "1/16", [MA_DELAY_SYNC_8T] = "1/8t", [MA_DELAY_SYNC_16D] = "1/16d",
+    [MA_DELAY_SYNC_8] = "1/8", [MA_DELAY_SYNC_4T] = "1/4t", [MA_DELAY_SYNC_8D] = "1/8d",
+    [MA_DELAY_SYNC_4] = "1/4", [MA_DELAY_SYNC_2T] = "1/2t", [MA_DELAY_SYNC_4D] = "1/4d",
+    [MA_DELAY_SYNC_2] = "1/2", [MA_DELAY_SYNC_1] = "1/1", [MA_LFO_SYNC_2] = "2/1", [MA_LFO_SYNC_4] = "4/1",
+    [MA_LFO_SYNC_8] = "8/1",
+};
+static const char *const NOTEENV_MODE_NAMES[2] = { "retrigger", "legato" };
 /* "band.<b>.<field>", b 1-based, built once. */
 static_assert(MA_RACK_PARAMS <= 64, "the reader marks keys in a uint64_t");
 static char eq_names[MA_EQ_BANDS * MA_EQ_BAND_FIELDS][24];
@@ -238,7 +274,64 @@ const char *const *ma_rack_param_words(ma_rack_kind kind, unsigned index, unsign
 bool ma_rack_spec_basic(const ma_rack_spec *rack) {
     for (unsigned i = 0; rack && i < MA_RACK_SLOTS; i++)
         if (rack->slot[i].kind > MA_RACK_UTILITY) return false;
-    return true;
+    return !ma_rack_spec_modulated(rack);
+}
+
+const char *ma_mod_source_name(ma_mod_source source) {
+    return source < MA_MOD_SOURCE_COUNT ? MOD_SOURCE_NAMES[source] : nullptr;
+}
+
+const char *ma_mod_unit_name(ma_mod_unit unit) {
+    return unit < MA_MOD_UNIT_COUNT ? MOD_SOURCE_NAMES[unit + 1] : nullptr;
+}
+
+const char *ma_mod_unit_param_name(ma_mod_unit unit, unsigned index) {
+    return index < ma_mod_unit_param_count(unit) ? UNIT_PARAM_NAMES[unit][index] : nullptr;
+}
+
+const char *const *ma_mod_unit_param_words(ma_mod_unit unit, unsigned index, unsigned *count) {
+    unsigned n = 0;
+    const char *const *words = nullptr;
+    if (unit <= MA_MOD_UNIT_LFO2 && index == MA_LFO_SHAPE) {
+        words = LFO_SHAPE_NAMES;
+        n = MA_LFO_SHAPE_COUNT;
+    } else if (unit <= MA_MOD_UNIT_LFO2 && index == MA_LFO_SYNC) {
+        words = LFO_SYNC_NAMES;
+        n = MA_LFO_SYNC_COUNT;
+    } else if (unit == MA_MOD_UNIT_NOTEENV && index == MA_NOTEENV_LEGATO) {
+        words = NOTEENV_MODE_NAMES;
+        n = 2;
+    }
+    if (count) *count = n;
+    return words;
+}
+
+static const ma_rack_slot_spec *slot_of(const ma_rack_spec *rack, uint32_t id) {
+    for (unsigned i = 0; i < MA_RACK_SLOTS; i++)
+        if (rack->slot[i].kind != MA_RACK_EMPTY && rack->slot[i].id == id) return &rack->slot[i];
+    return nullptr;
+}
+
+static bool unit_id(uint32_t target) { return target >= MA_MOD_ID_LFO1 && target <= MA_MOD_ID_NOTEENV; }
+
+bool ma_mod_route_names(const ma_rack_spec *rack, const ma_mod_route *route, char *target, size_t target_size,
+                        char *param, size_t param_size) {
+    ma_rack_param_info info;
+    if (!ma_mod_target_info(rack, route, &info)) return false;
+    const char *name;
+    int k;
+    if (unit_id(route->target)) {
+        ma_mod_unit unit = (ma_mod_unit)(route->target - MA_MOD_ID_LFO1);
+        k = snprintf(target, target_size, "%s", ma_mod_unit_name(unit));
+        name = ma_mod_unit_param_name(unit, route->param);
+    } else {
+        k = snprintf(target, target_size, "%u", (unsigned)route->target);
+        name = route->param == MA_MOD_PARAM_MIX ? "mix"
+             : ma_rack_param_name(slot_of(rack, route->target)->kind, route->param);
+    }
+    if (k < 0 || (size_t)k >= target_size || !name) return false;
+    k = snprintf(param, param_size, "%s", name);
+    return k >= 0 && (size_t)k < param_size;
 }
 
 static bool is_band(ma_rack_kind kind, unsigned index) {
@@ -249,8 +342,138 @@ static unsigned band_of(unsigned index) { return (index - MA_EQ_FIRST_BAND) / MA
 /* One rack.<n>.<key>=value line. The kind must come first in its slot, so
  * the parameter names it owns are known; it also puts every parameter at
  * its initial value, which is what an EQ band past the count holds. */
+/* One mod.<unit>.<setting>=value line. A unit's first key switches it on at
+ * its initial settings; every setting is then required once. */
+static bool read_unit_key(ma_rack_spec *rack, ma_rack_reader *reader, unsigned unit, const char *field,
+                          const char *text, const char **why) {
+    ma_mod_unit_spec *u = &rack->mod.unit[unit];
+    unsigned count = ma_mod_unit_param_count((ma_mod_unit)unit);
+    for (unsigned i = 0; i < count; i++) {
+        if (strcmp(field, UNIT_PARAM_NAMES[unit][i])) continue;
+        if (reader->unit[unit].params >> i & 1u) { *why = "duplicate modulation key"; return false; }
+        if (!reader->unit[unit].params) ma_mod_unit_init(u, (ma_mod_unit)unit);
+        ma_rack_param_info info = { 0 };
+        (void)ma_mod_unit_param_info_at((ma_mod_unit)unit, i, &info);
+        double value = 0;
+        unsigned word_count = 0;
+        const char *const *words = ma_mod_unit_param_words((ma_mod_unit)unit, i, &word_count);
+        if (words) {
+            unsigned t = 0;
+            while (t < word_count && strcmp(text, words[t])) t++;
+            if (t == word_count) { *why = "unknown modulation value name"; return false; }
+            value = t;
+        } else if (!host_parse_double(text, info.minimum, info.maximum, &value)) {
+            *why = "modulation value outside its domain";
+            return false;
+        }
+        u->param[i] = (float)value;
+        reader->unit[unit].params |= (uint8_t)(1u << i);
+        return true;
+    }
+    *why = "unknown modulation key";
+    return false;
+}
+
+/* One mod.route.<n>.<field>=value line. */
+static bool read_route_key(ma_rack_spec *rack, ma_rack_reader *reader, const char *p, const char *text,
+                           const char **why) {
+    char *end = nullptr;
+    unsigned long n = strtoul(p, &end, 10);
+    if (end == p || *end != '.' || p[0] == '0' || n < 1 || n > MA_MOD_ROUTES) {
+        *why = "modulation route must be 1..16";
+        return false;
+    }
+    const char *field = end + 1;
+    ma_mod_route *route = &rack->mod.route[n - 1];
+    typeof(reader->route[0]) *seen = &reader->route[n - 1];
+    if (!strcmp(field, "source")) {
+        if (seen->source) { *why = "duplicate modulation key"; return false; }
+        for (unsigned k = MA_MOD_LFO1; k < MA_MOD_SOURCE_COUNT; k++)
+            if (!strcmp(text, MOD_SOURCE_NAMES[k])) {
+                route->source = (uint8_t)k;
+                seen->source = true;
+                return true;
+            }
+        *why = "unknown modulation source";
+        return false;
+    }
+    if (!strcmp(field, "target")) {
+        if (seen->target) { *why = "duplicate modulation key"; return false; }
+        for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++)
+            if (!strcmp(text, MOD_SOURCE_NAMES[u + 1])) {
+                route->target = MA_MOD_ID_LFO1 + u;
+                seen->target = true;
+                return true;
+            }
+        double id = 0;
+        if (!host_parse_double(text, 1, 4294967295.0, &id) || id != (double)(uint32_t)id
+            || !slot_of(rack, (uint32_t)id)) {
+            *why = "a route's target is a unit or the id of a rack block above it";
+            return false;
+        }
+        route->target = (uint32_t)id;
+        seen->target = true;
+        return true;
+    }
+    if (!strcmp(field, "param")) {
+        if (seen->param) { *why = "duplicate modulation key"; return false; }
+        if (!seen->target) { *why = "a route's target must come before its param"; return false; }
+        if (unit_id(route->target)) {
+            unsigned unit = route->target - MA_MOD_ID_LFO1;
+            for (unsigned i = 0; i < ma_mod_unit_param_count((ma_mod_unit)unit); i++)
+                if (!strcmp(text, UNIT_PARAM_NAMES[unit][i])) {
+                    route->param = (uint8_t)i;
+                    seen->param = true;
+                    return true;
+                }
+        } else if (!strcmp(text, "mix")) {
+            route->param = MA_MOD_PARAM_MIX;
+            seen->param = true;
+            return true;
+        } else {
+            ma_rack_kind kind = slot_of(rack, route->target)->kind;
+            for (unsigned i = 0; i < ma_rack_param_count(kind); i++)
+                if (!strcmp(text, ma_rack_param_name(kind, i))) {
+                    route->param = (uint8_t)i;
+                    seen->param = true;
+                    return true;
+                }
+        }
+        *why = "unknown parameter of the route's target";
+        return false;
+    }
+    if (!strcmp(field, "depth")) {
+        double depth = 0;
+        if (seen->depth) { *why = "duplicate modulation key"; return false; }
+        if (!host_parse_double(text, -1, 1, &depth)) { *why = "route depth outside -1..1"; return false; }
+        route->depth = (float)depth;
+        seen->depth = true;
+        return true;
+    }
+    *why = "unknown modulation key";
+    return false;
+}
+
+static bool read_mod_key(ma_rack_spec *rack, ma_rack_reader *reader, const char *key, const char *text,
+                         const char **why) {
+    if (reader->unmodulated) {
+        *why = "modulation keys require patch version 10 (wbpatch=4)";
+        return false;
+    }
+    const char *p = key + 4;
+    if (!strncmp(p, "route.", 6)) return read_route_key(rack, reader, p + 6, text, why);
+    for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) {
+        size_t length = strlen(MOD_SOURCE_NAMES[u + 1]);
+        if (!strncmp(p, MOD_SOURCE_NAMES[u + 1], length) && p[length] == '.')
+            return read_unit_key(rack, reader, u, p + length + 1, text, why);
+    }
+    *why = "unknown modulation key";
+    return false;
+}
+
 bool ma_rack_read_key(ma_rack_spec *rack, ma_rack_reader *reader,
                       const char *key, const char *text, const char **why) {
+    if (!strncmp(key, "mod.", 4)) return read_mod_key(rack, reader, key, text, why);
     if (strncmp(key, "rack.", 5)) { *why = "not a rack key"; return false; }
     const char *p = key + 5;
     if (*p < '1' || *p > '8' || p[1] != '.') { *why = "rack slot must be 1..8"; return false; }
@@ -359,6 +582,26 @@ bool ma_rack_read_finish(const ma_rack_spec *rack, const ma_rack_reader *reader,
             return false;
         }
     }
+    for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) {
+        unsigned count = ma_mod_unit_param_count((ma_mod_unit)u);
+        if (reader->unit[u].params && reader->unit[u].params != (1u << count) - 1) {
+            *why = "modulation unit is missing required keys";
+            return false;
+        }
+    }
+    for (unsigned j = 0; j < MA_MOD_ROUTES; j++) {
+        const typeof(reader->route[0]) *seen = &reader->route[j];
+        if (!seen->source && !seen->target && !seen->param && !seen->depth) continue;
+        if (!seen->source || !seen->target || !seen->param || !seen->depth) {
+            *why = "modulation route is missing required keys";
+            return false;
+        }
+        if (!ma_mod_route_fits(rack, &rack->mod.route[j])) {
+            *why = "modulation route does not fit: its source's unit must have keys, its target must be a "
+                   "continuous value, and an LFO cannot drive an LFO";
+            return false;
+        }
+    }
     if (!ma_rack_spec_valid(rack)) {
         *why = "rack ids must be unique, with at most one chorus, one reverb and two delays";
         return false;
@@ -398,6 +641,28 @@ int ma_rack_format(const ma_rack_spec *rack, char *out, size_t size) {
                             : emit(out, size, &used, "rack.%u.%s=%.9g\n", n + 1, name, (double)slot->param[i]);
             if (!ok) return -1;
         }
+    }
+    for (unsigned u = 0; u < MA_MOD_UNIT_COUNT; u++) {
+        const ma_mod_unit_spec *unit = &rack->mod.unit[u];
+        if (!unit->on) continue;
+        for (unsigned i = 0; i < ma_mod_unit_param_count((ma_mod_unit)u); i++) {
+            const char *const *words = ma_mod_unit_param_words((ma_mod_unit)u, i, nullptr);
+            bool ok = words ? emit(out, size, &used, "mod.%s.%s=%s\n", MOD_SOURCE_NAMES[u + 1],
+                                   UNIT_PARAM_NAMES[u][i], words[(unsigned)unit->param[i]])
+                            : emit(out, size, &used, "mod.%s.%s=%.9g\n", MOD_SOURCE_NAMES[u + 1],
+                                   UNIT_PARAM_NAMES[u][i], (double)unit->param[i]);
+            if (!ok) return -1;
+        }
+    }
+    for (unsigned j = 0; j < MA_MOD_ROUTES; j++) {
+        const ma_mod_route *route = &rack->mod.route[j];
+        if (route->source == MA_MOD_NONE) continue;
+        char target[16], param[32];
+        if (!ma_mod_route_names(rack, route, target, sizeof target, param, sizeof param)
+            || !emit(out, size, &used, "mod.route.%u.source=%s\nmod.route.%u.target=%s\nmod.route.%u.param=%s\n"
+                     "mod.route.%u.depth=%.9g\n", j + 1, MOD_SOURCE_NAMES[route->source], j + 1, target, j + 1,
+                     param, j + 1, (double)route->depth))
+            return -1;
     }
     return (int)used;
 }
@@ -506,20 +771,16 @@ bool ma_patch_read(FILE *file, ma_patch_document *document,
         }
         *separator++ = 0;
         if (!strcmp(line, "mamutanalog_patch")) {
-            if (header || (strcmp(separator, "1")
-                           && strcmp(separator, "2")
-                           && strcmp(separator, "3")
-                           && strcmp(separator, "4")
-                           && strcmp(separator, "5")
-                           && strcmp(separator, "6")
-                           && strcmp(separator, "7")
-                           && strcmp(separator, "8")
-                           && strcmp(separator, "9"))) {
+            static const char *const VERSIONS[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
+            version = 0;
+            for (unsigned k = 0; !header && k < sizeof VERSIONS / sizeof *VERSIONS; k++)
+                if (!strcmp(separator, VERSIONS[k])) version = k + 1;
+            if (!version) {
                 set_error(error, line_number, "invalid or duplicate version");
                 return false;
             }
-            version = (unsigned)(separator[0] - '0');
             rack.basic_only = version < 9;
+            rack.unmodulated = version < 10;
             header = true;
             continue;
         }
@@ -532,7 +793,7 @@ bool ma_patch_read(FILE *file, ma_patch_document *document,
             name = true;
             continue;
         }
-        if (!strncmp(line, "rack.", 5)) {
+        if (!strncmp(line, "rack.", 5) || !strncmp(line, "mod.", 4)) {
             const char *why = nullptr;
             if (version < 5) {
                 set_error(error, line_number, "rack keys require patch version 5");
@@ -636,9 +897,11 @@ bool ma_patch_write(FILE *file, const ma_patch_document *document) {
     bool supplied = v->vco_supply != 0.0f;
     shaped = shaped || supplied;
     bool analog = shaped || v->vco_analog != 0.0f || v->vco_dead_time != 0.0f;
-    /* A rack with an RK2 kind is version 9, which carries every field. */
+    /* A rack with an RK2 kind is version 9, one whose modulation bus is in
+     * use version 10; both carry every field. */
     bool wide = !ma_rack_spec_basic(&document->rack);
-    int version = wide ? 9 : supplied ? 8 : shaped ? 7 : analog ? 6 : racked ? 5 : 4;
+    int version = ma_rack_spec_modulated(&document->rack) ? 10 : wide ? 9 : supplied ? 8 : shaped ? 7
+                : analog ? 6 : racked ? 5 : 4;
     size_t count = wide || supplied ? sizeof FIELDS / sizeof *FIELDS
                  : shaped ? SUPPLY_FIELD : analog ? SHAPER_FIRST_FIELD : VCO_FIRST_FIELD;
     if (fprintf(file, "mamutanalog_patch=%d\nname=%s\n", version, document->name) < 0)

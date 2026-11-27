@@ -98,6 +98,25 @@ void ma_voice_pool_reset(ma_voice_pool *p) {
     ma_voice_pool_set_character(p, amount);
 }
 
+/* The notes held or sustained, for the rack's modulation bus (RK3): its
+ * note envelope starts on a note-on and releases when none is left. */
+static void count_keys(ma_voice_pool *p, bool struck) {
+    unsigned keys = 0;
+    for (unsigned g = 0; g < p->config.limit; g++)
+        keys += p->group[g].phase == MA_CARD_HELD || p->group[g].phase == MA_CARD_SUSTAINED;
+    p->keys = keys;
+    if (p->rack) ma_rack_set_keys(p->rack, keys, struck);
+}
+
+/* What the bus reads from the pool, before a render: the macros as set, the
+ * mod wheel and channel pressure, and the keys (again, for a rack attached
+ * since the last note). */
+static void feed_rack(ma_voice_pool *p) {
+    if (!p->rack) return;
+    ma_rack_set_performance(p->rack, p->control.macro, p->bus_wheel, p->bus_pressure);
+    ma_rack_set_keys(p->rack, p->keys, false);
+}
+
 static void release_group(ma_voice_pool *p, unsigned g, uint8_t velocity) {
     ma_pool_group *group = &p->group[g];
     group->phase = MA_CARD_RELEASED;
@@ -119,6 +138,7 @@ uint64_t ma_voice_pool_note_off(ma_voice_pool *p, uint8_t channel,
     if (chosen == MA_POOL_CAPACITY) return 0;
     if (p->sustain[channel]) p->group[chosen].phase = MA_CARD_SUSTAINED;
     else release_group(p, chosen, velocity);
+    count_keys(p, false);
     return p->group[chosen].allocation_id;
 }
 
@@ -211,6 +231,7 @@ uint64_t ma_voice_pool_note_on(ma_voice_pool *p, uint8_t channel,
     }
     if (p->diagnostics.active_slots > p->diagnostics.peak_slots)
         p->diagnostics.peak_slots = p->diagnostics.active_slots;
+    count_keys(p, true);
     return id;
 }
 
@@ -221,12 +242,14 @@ void ma_voice_pool_set_sustain(ma_voice_pool *p, uint8_t channel, bool down) {
         for (unsigned g = 0; g < p->config.limit; g++)
             if (p->group[g].phase == MA_CARD_SUSTAINED
                 && p->group[g].channel == channel) release_group(p, g, 0);
+    count_keys(p, false);
 }
 void ma_voice_pool_panic(ma_voice_pool *p) {
     for (unsigned ch = 0; ch < 16; ch++) p->sustain[ch] = false;
     for (unsigned g = 0; g < p->config.limit; g++)
         if (p->group[g].phase == MA_CARD_HELD || p->group[g].phase == MA_CARD_SUSTAINED)
             release_group(p, g, 0);
+    count_keys(p, false);
 }
 
 static float bounded(float x, float lo, float hi) {
@@ -242,14 +265,14 @@ void ma_voice_pool_set_pitch_bend(ma_voice_pool *p, uint8_t ch, float x) {
 }
 void ma_voice_pool_set_channel_pressure(ma_voice_pool *p, uint8_t ch, float x) {
     if (ch >= 16) return;
-    p->pressure[ch] = bounded(x, 0, 1);
+    p->pressure[ch] = p->bus_pressure = bounded(x, 0, 1);
     for (unsigned i = 0; i < p->config.limit; i++)
         if (p->slot[i].awake && p->slot[i].voice.channel == ch)
             ma_synth_set_channel_pressure(&p->slot[i].voice, p->pressure[ch]);
 }
 void ma_voice_pool_set_mod_wheel(ma_voice_pool *p, uint8_t ch, float x) {
     if (ch >= 16) return;
-    p->mod_wheel[ch] = bounded(x, 0, 1);
+    p->mod_wheel[ch] = p->bus_wheel = bounded(x, 0, 1);
     for (unsigned i = 0; i < p->config.limit; i++)
         if (p->slot[i].awake && p->slot[i].voice.channel == ch)
             ma_synth_set_mod_wheel(&p->slot[i].voice, p->mod_wheel[ch]);
@@ -276,6 +299,7 @@ void ma_voice_pool_set_glide(ma_voice_pool *p, bool enabled, float seconds) {
 }
 void ma_voice_pool_attach_rack(ma_voice_pool *p, ma_rack *rack) {
     p->rack = rack;
+    if (rack) ma_rack_set_seed(rack, p->config.session_seed);
 }
 
 void ma_voice_pool_set_lfo(ma_voice_pool *p, float depth, float rate_hz) {
@@ -429,11 +453,16 @@ static unsigned plan_parts(ma_voice_pool *p, unsigned parts) {
     return ma_output_back(&p->output, x, p->control.master_level, finite);
 }
 
-ma_frame ma_voice_pool_tick(ma_voice_pool *p) {
+static ma_frame pool_tick(ma_voice_pool *p) {
     bool finite;
     ma_frame x = pool_front(p, -1, &finite);
     if (finite && p->rack) x = ma_rack_tick(p->rack, x);
     return pool_back(p, x, finite);
+}
+
+ma_frame ma_voice_pool_tick(ma_voice_pool *p) {
+    feed_rack(p);
+    return pool_tick(p);
 }
 
 void ma_voice_pool_render(ma_voice_pool *p, ma_frame *frames, size_t count) {
@@ -442,8 +471,9 @@ void ma_voice_pool_render(ma_voice_pool *p, ma_frame *frames, size_t count) {
 
 void ma_voice_pool_render_parallel(ma_voice_pool *p, ma_frame *frames, size_t count,
                                    const ma_pool_executor *executor) {
+    feed_rack(p);
     if (!p->lanes_enabled || !count) {
-        for (size_t i = 0; i < count; i++) frames[i] = ma_voice_pool_tick(p);
+        for (size_t i = 0; i < count; i++) frames[i] = pool_tick(p);
         return;
     }
     unsigned banks = (p->config.limit + MA_LANES - 1u) / MA_LANES;

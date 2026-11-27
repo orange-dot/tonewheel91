@@ -48,7 +48,7 @@ EP_OBJS := $(BUILD)/ep_voice.o $(BUILD)/ep_piano.o
 
 # The Mamut Analog line is a sibling core. Keep it out of the organ and EP
 # products; the aggregate core test and symbol audit are its first hosts.
-MA_OBJS := $(BUILD)/ma_voice.o $(BUILD)/ma_osc.o $(BUILD)/ma_sources.o $(BUILD)/ma_filter.o $(BUILD)/ma_controls.o $(BUILD)/ma_patches.o $(BUILD)/ma_lanes.o $(BUILD)/ma_raster_table.o $(BUILD)/ma_glas.o $(BUILD)/ma_bank.o $(BUILD)/ma_output.o $(BUILD)/ma_pool.o $(BUILD)/ma_effects.o $(BUILD)/ma_rack.o $(BUILD)/ma_rack_lanes.o
+MA_OBJS := $(BUILD)/ma_voice.o $(BUILD)/ma_osc.o $(BUILD)/ma_sources.o $(BUILD)/ma_filter.o $(BUILD)/ma_controls.o $(BUILD)/ma_patches.o $(BUILD)/ma_lanes.o $(BUILD)/ma_raster_table.o $(BUILD)/ma_glas.o $(BUILD)/ma_bank.o $(BUILD)/ma_output.o $(BUILD)/ma_pool.o $(BUILD)/ma_effects.o $(BUILD)/ma_rack.o $(BUILD)/ma_rack_lanes.o $(BUILD)/ma_modbus.o
 MA_RUNTIME_OBJS := $(MA_OBJS) $(BUILD)/drive.o
 # The voice modules share ma_voice_impl.h; MA_EVIDENCE_OBJS is the same set
 # built with -DMA_SOURCE_EVIDENCE (see the evidence rule below).
@@ -73,7 +73,7 @@ $(BUILD)/ep_voice.o $(BUILD)/ep_piano.o: $(BUILD)/%.o: src/%.c | $(BUILD)
 $(MA_VOICE_OBJS): $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CORE_CFLAGS) -c $< -o $@
 
-$(BUILD)/ma_bank.o $(BUILD)/ma_output.o $(BUILD)/ma_pool.o $(BUILD)/ma_effects.o $(BUILD)/ma_rack.o $(BUILD)/ma_rack_lanes.o: $(BUILD)/%.o: src/%.c | $(BUILD)
+$(BUILD)/ma_bank.o $(BUILD)/ma_output.o $(BUILD)/ma_pool.o $(BUILD)/ma_effects.o $(BUILD)/ma_rack.o $(BUILD)/ma_rack_lanes.o $(BUILD)/ma_modbus.o: $(BUILD)/%.o: src/%.c | $(BUILD)
 
 # MA_SOURCE_EVIDENCE changes the ma_synth layout, so every voice module is
 # rebuilt with it into its own object set. Never mix the two sets.
@@ -323,6 +323,7 @@ test: $(BUILD)/test $(BUILD)/test_hosted $(BUILD)/test_midi_map $(BUILD)/test_ma
 	$(BUILD)/test_ma3_midi
 	$(BUILD)/test_ma_effects
 	$(BUILD)/test_ma_rack
+	$(BUILD)/test_ma_modbus
 	$(BUILD)/test_ma_pool_parallel
 	python3 test/ma3_cli.py $(BUILD)/render_midi $(BUILD)/test_ma3_midi
 
@@ -694,6 +695,15 @@ check-rk1: $(BUILD)/test_ma_rack
 check-rk2: $(BUILD)/test_ma_rack $(BUILD)/test_ma_effects
 	$(BUILD)/test_ma_rack
 	$(BUILD)/test_ma_effects
+
+# RK3 (docs/ma-rack-rk3.md): the modulation bus's referee.
+test: $(BUILD)/test_ma_modbus
+$(BUILD)/test_ma_modbus: test/ma_modbus.c $(MA_RUNTIME_OBJS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(MA_RUNTIME_OBJS) $(LDFLAGS) -o $@ -lm $(LDLIBS)
+.PHONY: check-rk3
+check-rk3: $(BUILD)/test_ma_modbus $(BUILD)/test_ma_rack
+	$(BUILD)/test_ma_modbus
+	$(BUILD)/test_ma_rack
 
 # Live-path step 7: the voice banks over an executor's parts give the serial
 # render's bits (real threads and a reversed order).

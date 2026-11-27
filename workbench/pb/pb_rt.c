@@ -148,10 +148,16 @@ static void events(pb_engine *e) {
                 e->sequence = e->pending;
                 e->has_pending = false;
             }
-            for (unsigned k = 0; k < PB_CHANNELS; k++) pb_seq_start(&e->channel[k].seq, &e->sequence.channel[k], e->rate);
+            for (unsigned k = 0; k < PB_CHANNELS; k++) {
+                pb_seq_start(&e->channel[k].seq, &e->sequence.channel[k], e->rate);
+                ma_rack_transport_start(&e->channel[k].rack);   /* synced LFOs start their cycle (RKD19) */
+            }
             break;
         case PB_EV_SEQ_STOP: if (playing(e)) stop_sequence(e); break;
         case PB_EV_RESET_SAFETY: e->muted = false; e->over_run = 0; break;
+        case PB_EV_KNOB: ma_rack_set_knob(&e->channel[channel].rack, c->note, c->value); break;
+        case PB_EV_WHEEL: ma_voice_pool_set_mod_wheel(&e->channel[channel].pool->pool, 0, c->value); break;
+        case PB_EV_PRESSURE: ma_voice_pool_set_channel_pressure(&e->channel[channel].pool->pool, 0, c->value); break;
         }
     }
     atomic_store_explicit(&e->tail, tail, memory_order_release);
@@ -324,6 +330,8 @@ void pb_rt_publish(pb_engine *e, float budget_ms, float period_ms, uint64_t xrun
     m->rack_applies = ch->rack.applies;
     m->rack_sanitizations = ch->rack.sanitizations;
     m->rack_moving = ma_rack_moving(&ch->rack);
+    for (unsigned k = 0; k < MA_MOD_SOURCE_COUNT; k++) m->mod_value[k] = ch->rack.mod.value[k];
+    m->mod_active = ch->rack.mod.active;
     m->overload_panics = e->overload_panics;
     m->worker_runs = e->worker.runs;
     m->demoted = atomic_load_explicit(&e->demoted, memory_order_relaxed);

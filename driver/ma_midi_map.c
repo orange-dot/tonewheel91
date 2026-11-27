@@ -47,6 +47,11 @@ static bool control_change(ma_midi_map *map, uint8_t ch, uint8_t cc, uint8_t v) 
         ma_voice_pool_set_macro(pool, (ma_macro_id)macro, unit);
         return true;
     }
+    /* CC116..119: the four knobs of the rack's modulation bus (RKD14). */
+    if (cc >= 116 && cc <= 119) {
+        ma_rack_set_knob(&map->rack, cc - 116u, unit);
+        return true;
+    }
     switch (cc) {
     case 1: ma_voice_pool_set_mod_wheel(pool, ch, unit); return true;
     case 5:

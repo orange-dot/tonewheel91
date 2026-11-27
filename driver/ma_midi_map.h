@@ -15,7 +15,8 @@ typedef struct {
     ma_midi_stats stats;
     uint16_t channel_mask;
     /* The pool's insert rack and the chain it plays: the host's blocks, with
-     * chorus (CC107) and reverb (CC108) as two of them (RK2). */
+     * chorus (CC107) and reverb (CC108) as two of them (RK2). CC116..119
+     * are the four knobs of its modulation bus (RK3). */
     ma_rack_spec rack_spec;
     ma_rack rack;
 } ma_midi_map;

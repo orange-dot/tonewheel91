@@ -764,6 +764,94 @@ typedef struct {
  * .25 and delay .30. */
 [[nodiscard]] float ma_rack_mix_initial(ma_rack_kind kind);
 
+/* Modulation bus (RK3, docs/ma-rack-plan.md RKD13..RKD20 and RKD36 on): a
+ * fixed set of sources, evaluated once per frame at frame start, and up to
+ * MA_MOD_ROUTES routes from a source to a rack parameter. Its description
+ * is part of ma_rack_spec and its state part of ma_rack, so blocks and
+ * routes are applied in the same frame and travel as one value.
+ *
+ * Sources. lfo1, lfo2: six shapes, a rate in Hz or a note value of the host
+ * tempo, in [-depth, depth]. follow: an envelope follower on the rack's
+ * input, one frame late, in [0, 1]. noteenv: an ADSR on the bus, started by
+ * every note-on or, in legato mode, by the first one after all keys were
+ * up, in [0, 1]. knob1..4: host controls (CC116..119). The five macros: the
+ * effective values, with the mod wheel and channel pressure folded in as
+ * the voice folds them. wheel, pressure: the raw values. The last eleven
+ * follow their targets through the 6 ms ramp.
+ *
+ * The four sources with settings are units. A unit that is not `on` is all
+ * zero, reads as 0 and cannot be routed, so an all-zero ma_mod_spec is the
+ * bus that does nothing. */
+typedef enum : uint8_t {
+    MA_MOD_NONE = 0,
+    MA_MOD_LFO1, MA_MOD_LFO2, MA_MOD_FOLLOW, MA_MOD_NOTEENV,
+    MA_MOD_KNOB1, MA_MOD_KNOB2, MA_MOD_KNOB3, MA_MOD_KNOB4,
+    MA_MOD_GRAVITACIJA, MA_MOD_BLOOM, MA_MOD_HEAT, MA_MOD_RUIN, MA_MOD_SWARM,
+    MA_MOD_WHEEL, MA_MOD_PRESSURE,
+    MA_MOD_SOURCE_COUNT,
+} ma_mod_source;
+/* Unit u is source u + 1. */
+typedef enum : uint8_t {
+    MA_MOD_UNIT_LFO1, MA_MOD_UNIT_LFO2, MA_MOD_UNIT_FOLLOW, MA_MOD_UNIT_NOTEENV, MA_MOD_UNIT_COUNT,
+} ma_mod_unit;
+enum {
+    MA_LFO_SHAPE = 0, MA_LFO_SYNC = 1, MA_LFO_RATE_HZ = 2, MA_LFO_DEPTH = 3, MA_LFO_PARAM_COUNT = 4,
+    MA_FOLLOW_ATTACK_MS = 0, MA_FOLLOW_RELEASE_MS = 1, MA_FOLLOW_GAIN_DB = 2, MA_FOLLOW_PARAM_COUNT = 3,
+    MA_NOTEENV_ATTACK_MS = 0, MA_NOTEENV_DECAY_MS = 1, MA_NOTEENV_SUSTAIN = 2, MA_NOTEENV_RELEASE_MS = 3,
+    MA_NOTEENV_LEGATO = 4, MA_NOTEENV_PARAM_COUNT = 5,
+    MA_MOD_UNIT_PARAMS = 5, MA_MOD_ROUTES = 16, MA_MOD_KNOBS = 4,
+    MA_MOD_CONTROLS = MA_MOD_SOURCE_COUNT - MA_MOD_KNOB1,   /* knobs, macros, wheel, pressure */
+    MA_MOD_PARAM_MIX = 255,        /* a route's param: the block's mix */
+};
+/* HOLD is sample-and-hold: one random value a cycle. RANDOM glides from one
+ * random value to the next. The square's and the hold's steps and the saw's
+ * return take 2 ms (RKD16), as part of the waveform. */
+typedef enum : uint8_t {
+    MA_LFO_SINE, MA_LFO_TRIANGLE, MA_LFO_SAW, MA_LFO_SQUARE, MA_LFO_HOLD, MA_LFO_RANDOM, MA_LFO_SHAPE_COUNT,
+} ma_lfo_shape;
+/* An LFO's sync: 0 is free, 1..13 are the delay's note values (one cycle
+ * per note value), then two, four and eight whole notes. */
+enum {
+    MA_LFO_SYNC_FREE = 0, MA_LFO_SYNC_2 = MA_DELAY_SYNC_COUNT, MA_LFO_SYNC_4, MA_LFO_SYNC_8, MA_LFO_SYNC_COUNT,
+};
+/* Quarter notes in one cycle; 0 for free or out of range. */
+[[nodiscard]] float ma_lfo_sync_beats(unsigned sync);
+/* A route's target is a rack slot's id (so it survives a reorder), or one
+ * of these for a source's own setting (RKD17): an LFO's rate and depth, the
+ * noteenv's attack, decay and release. An LFO cannot drive either LFO, and
+ * the noteenv cannot drive itself, so the sources have one order. */
+enum : uint32_t {
+    MA_MOD_ID_LFO1 = 0xffffffe1u, MA_MOD_ID_LFO2 = 0xffffffe2u,
+    MA_MOD_ID_FOLLOW = 0xffffffe3u, MA_MOD_ID_NOTEENV = 0xffffffe4u,
+};
+typedef struct {
+    uint32_t target;               /* a slot's id or MA_MOD_ID_* */
+    uint8_t source;                /* ma_mod_source; MA_MOD_NONE: empty, all zero */
+    uint8_t param;                 /* the target's parameter, or MA_MOD_PARAM_MIX */
+    float depth;                   /* [-1, 1] of the target's range (RKD15) */
+} ma_mod_route;
+typedef struct { bool on; float param[MA_MOD_UNIT_PARAMS]; } ma_mod_unit_spec;
+typedef struct {
+    ma_mod_unit_spec unit[MA_MOD_UNIT_COUNT];
+    ma_mod_route route[MA_MOD_ROUTES];
+} ma_mod_spec;
+[[nodiscard]] unsigned ma_mod_unit_param_count(ma_mod_unit unit);
+[[nodiscard]] bool ma_mod_unit_param_info_at(ma_mod_unit unit, unsigned index, ma_rack_param_info *info);
+/* The unit switched on at its initial settings. */
+void ma_mod_unit_init(ma_mod_unit_spec *spec, ma_mod_unit unit);
+/* False for the sources in [0, 1], true for the LFOs. */
+[[nodiscard]] bool ma_mod_source_bipolar(ma_mod_source source);
+/* A target's value under modulation (RKD15): `offset` is the sum of its
+ * routes' depth times source, in the target's normalized range. Linear
+ * values move by offset times the range, logarithmic ones by that many
+ * times the range in octaves; the result is clamped to the range. */
+[[nodiscard]] float ma_mod_apply(const ma_rack_param_info *info, float value, float offset);
+/* One LFO shape at phase t in [0, 1) of cycle `cycle`. `edge` is the part
+ * of a cycle that 2 ms take at the LFO's rate; `seed` and `lfo` (0 or 1)
+ * select the random sequence. In [-1, 1]. The bus runs this. */
+[[nodiscard]] float ma_lfo_wave(ma_lfo_shape shape, float t, float edge, uint64_t seed, unsigned lfo,
+                                uint32_t cycle);
+
 typedef struct {
     uint32_t id;                   /* nonzero and unique while occupied */
     ma_rack_kind kind;             /* MA_RACK_EMPTY: the slot is skipped */
@@ -771,15 +859,36 @@ typedef struct {
     float mix;                     /* [0,1]; 1 is the block's full effect */
     float param[MA_RACK_PARAMS];   /* per-kind layout above; rest unused, 0 */
 } ma_rack_slot_spec;
-typedef struct { ma_rack_slot_spec slot[MA_RACK_SLOTS]; } ma_rack_spec;
+typedef struct {
+    ma_rack_slot_spec slot[MA_RACK_SLOTS];
+    ma_mod_spec mod;               /* all zero: no modulation (RK2's rack) */
+} ma_rack_spec;
 /* An occupied, enabled slot of `kind` at its initial parameters and mix. */
 void ma_rack_slot_init(ma_rack_slot_spec *slot, ma_rack_kind kind, uint32_t id);
 /* Ids unique and nonzero, kinds known and within their instance caps, every
  * value finite and in range, stepped and toggle values whole, unused
  * parameters zero, EQ bands past the count at their initial values. Empty
- * slots must be all zero. */
+ * slots must be all zero. The bus: a unit that is off and a route that is
+ * empty are all zero, a unit's values are in range, and every route fits
+ * (ma_mod_route_fits). */
 [[nodiscard]] bool ma_rack_spec_valid(const ma_rack_spec *spec);
+/* No block, no unit and no route. */
 [[nodiscard]] bool ma_rack_spec_empty(const ma_rack_spec *spec);
+/* True when the bus is in use: a unit is on or a route is set. */
+[[nodiscard]] bool ma_rack_spec_modulated(const ma_rack_spec *spec);
+/* A route fits its spec when its source is known and, for a unit, on; its
+ * depth is finite in [-1, 1]; and its target is a continuous parameter
+ * (linear or logarithmic, for an EQ within the band count) or the mix of a
+ * block in the spec, or a setting RKD17 opens on a unit that is on. */
+[[nodiscard]] bool ma_mod_route_fits(const ma_rack_spec *spec, const ma_mod_route *route);
+/* The range of a route's target in `spec`: a block's parameter or mix, or a
+ * unit's setting. False when the route does not fit. */
+[[nodiscard]] bool ma_mod_target_info(const ma_rack_spec *spec, const ma_mod_route *route,
+                                      ma_rack_param_info *info);
+/* Empty the routes that do not fit any more (their block was removed, an EQ
+ * lost the band). Returns how many. A host calls it after it removes a
+ * block or a band, so the spec stays valid (RKD15). */
+unsigned ma_rack_spec_prune_routes(ma_rack_spec *spec);
 /* A session's chorus or reverb as a rack block (RK2: CC107/108, the hosts'
  * chorus and reverb switches). If the spec has a block of that kind, it is
  * enabled and takes the values. If it has none and mix is above zero, one is
@@ -792,6 +901,15 @@ bool ma_rack_spec_set_reverb(ma_rack_spec *spec, float mix, float size, float da
 /* Both from control values; a stage that is not enabled is left alone. */
 bool ma_rack_spec_set_effects(ma_rack_spec *spec, ma_chorus_controls chorus, ma_reverb_controls reverb);
 
+/* A live route as its target reads it: the source, the place that holds
+ * its depth, and the target's range (`span` is max - min, or log2(max / min)
+ * when `log`). */
+typedef struct {
+    uint8_t source, param, place;
+    uint8_t unit;                  /* for a route into a unit's own setting */
+    bool log;
+    float span, minimum, maximum;
+} ma_rack_mod;
 typedef struct {
     float s1[2], s2[2];            /* TPT integrator states, L/R */
     float a1, a2, a3, m0, m1, m2;
@@ -836,6 +954,12 @@ typedef struct {
     float fade, fade_target;       /* structural crossfade, RKD6 */
     float gate;                    /* buffered kinds: input into the line, 0..1 after a bypass */
     ma_smoother mix;               /* target is mix, or 0 while disabled */
+    /* The live routes into this block, sorted by parameter (RK3). `held` is
+     * the slot's enabled as 0..1, ramped: it scales a route into the mix. */
+    uint8_t mod_count;
+    bool enabled, mix_routed;
+    float held;
+    ma_rack_mod mod[MA_MOD_ROUTES];
     ma_smoother param[MA_RACK_PARAMS];
     ma_rack_svf svf[MA_EQ_BANDS];
     ma_rack_delay delay;
@@ -843,6 +967,39 @@ typedef struct {
     ma_rack_compressor compressor;
 } ma_rack_block;
 typedef struct { float left[MA_DELAY_CAPACITY], right[MA_DELAY_CAPACITY]; } ma_rack_delay_line;
+/* The bus's state. A route in play keeps one of the MA_MOD_ROUTES places
+ * with its depth's ramp; a route that leaves fades to zero first, and one
+ * that comes in starts from zero, so neither steps its target. */
+typedef struct { uint64_t phase; uint32_t cycle; float rate_hz; uint64_t step; float edge; } ma_mod_lfo;
+typedef struct {
+    ma_mod_route route;            /* source MA_MOD_NONE: the place is free */
+    ma_smoother depth;
+    bool leaving;
+} ma_mod_place;
+typedef struct {
+    ma_mod_spec spec;              /* as applied: what the places move towards */
+    ma_mod_place place[MA_MOD_ROUTES];
+    ma_smoother unit[MA_MOD_UNIT_COUNT][MA_MOD_UNIT_PARAMS];
+    ma_smoother control[MA_MOD_CONTROLS];   /* knobs, effective macros, wheel, pressure */
+    float macro[MA_MACRO_COUNT], wheel, pressure;   /* as last handed in */
+    ma_mod_lfo lfo[2];
+    float follow, follow_attack_ms, follow_attack_c, follow_release_ms, follow_release_c;
+    float follow_gain_db, follow_gain;
+    ma_envelope env;
+    float env_time_ms, env_c;      /* the coefficient and the time it was computed for */
+    unsigned keys;                 /* held or sustained, as the pool reports */
+    float value[MA_MOD_SOURCE_COUNT];   /* this frame's sources; [MA_MOD_NONE] is 0 */
+    /* Routes into the units' own settings, noteenv's before the LFOs'. */
+    ma_rack_mod self[MA_MOD_ROUTES];
+    uint8_t self_count;
+    uint64_t seed;                 /* the pool's session seed, for the random shapes */
+    uint32_t used;                 /* bit per source some place reads */
+    bool busy;                     /* a unit is on or a place is taken: the bus ticks */
+    bool active;                   /* some place's depth is not zero: blocks read the bus */
+    bool moving;                   /* a ramp of the bus is running */
+    bool waiting;                  /* a route waits for a free place */
+    bool stale;                    /* the places changed: resolve before the next frame */
+} ma_modbus;
 typedef struct {
     ma_rack_block block[MA_RACK_SLOTS];  /* chain order; live ones first */
     ma_rack_block staging[MA_RACK_SLOTS]; /* adoption scratch (one rack per thread) */
@@ -855,6 +1012,7 @@ typedef struct {
     uint64_t applies, structural_changes, adoptions, sanitizations;
     uint64_t lane_runs;            /* EQ runs taken by the AVX2 wavefront */
     ma_fx_meter fx;                /* the chorus and reverb kernels' meter */
+    ma_modbus mod;                 /* the modulation bus (RK3) */
     /* RKD8: the large lines, one set per rack whatever the chain holds.
      * ma_rack_init does not touch them (RKD7), so memory a chain never uses
      * is never written. Everything above this line is the small state. */
@@ -868,11 +1026,29 @@ void ma_rack_reset(ma_rack *rack);
 /* Between frames on the render thread. An invalid spec changes nothing and
  * returns false. Same id and kind keep their state (RKD6). */
 bool ma_rack_apply(ma_rack *rack, const ma_rack_spec *spec);
-/* The host's tempo in quarter notes per minute, for synced delays: clamped
- * to [20, 400], 120 after init and for a non-finite value. Between frames. */
+/* The host's tempo in quarter notes per minute, for synced delays and
+ * LFOs: clamped to [20, 400], 120 after init and for a non-finite value.
+ * Between frames. */
 void ma_rack_set_tempo(ma_rack *rack, float bpm);
+/* The bus's inputs (RK3), between frames. A pool hands its own to the rack
+ * attached to it (macros, wheel, pressure, keys, seed); a host sets the
+ * knobs and tells the transport's start.
+ * - knob 0..3 in [0, 1] (CC116..119).
+ * - performance: the five macros as set, the mod wheel and the channel
+ *   pressure in [0, 1]; the bus folds wheel and pressure into the macros as
+ *   the voice does.
+ * - keys: how many notes are held or sustained now, and whether a note-on
+ *   just came. The noteenv starts on a note-on (legato: only when no key
+ *   was down before) and releases when the count reaches zero.
+ * - transport start: the synced LFOs start their cycle (RKD19).
+ * - seed: the random shapes' sequence; MA_POOL_DEFAULT_SEED after init. */
+void ma_rack_set_knob(ma_rack *rack, unsigned knob, float value);
+void ma_rack_set_performance(ma_rack *rack, const float macro[MA_MACRO_COUNT], float wheel, float pressure);
+void ma_rack_set_keys(ma_rack *rack, unsigned keys, bool struck);
+void ma_rack_transport_start(ma_rack *rack);
+void ma_rack_set_seed(ma_rack *rack, uint64_t seed);
 [[nodiscard]] ma_frame ma_rack_tick(ma_rack *rack, ma_frame input);
-/* True while a fade or a parameter ramp is still moving. */
+/* True while a fade, a parameter ramp or a route's depth is still moving. */
 [[nodiscard]] bool ma_rack_moving(const ma_rack *rack);
 /* Finish every fade, ramp and pending adoption at once: for a host that
  * starts rendering, not for edits while sound is playing. */
@@ -969,6 +1145,10 @@ typedef struct {
     ma_voice_pool_config config;
     ma_pool_diagnostics diagnostics;
     ma_rack *rack;                 /* caller-owned, attached after init; NULL = none */
+    /* For the rack's modulation bus: the mod wheel and channel pressure as
+     * last set on any channel, and the notes held or sustained. */
+    float bus_wheel, bus_pressure;
+    unsigned keys;
     float bend[16], pressure[16], mod_wheel[16];
     bool sustain[16];
     uint64_t next_allocation;
@@ -1015,9 +1195,11 @@ void ma_voice_pool_set_lfo(ma_voice_pool *pool, float depth, float rate_hz);
 void ma_voice_pool_set_output(ma_voice_pool *pool, float drive, float width,
     float crossfeed, float master);
 /* Insert the rack between the output DC block and the master fader. Init
- * detaches it; reset keeps it. NULL detaches. The rack's own state is never
- * touched by the pool. Since RK2 the output chain is body, DC block, rack,
- * master, safety: chorus and reverb are rack blocks. */
+ * detaches it; reset keeps it. NULL detaches. The pool never touches the
+ * rack's blocks; it hands the rack's modulation bus its seed here, and its
+ * macros, mod wheel, channel pressure and held keys before each render
+ * (RK3). Since RK2 the output chain is body, DC block, rack, master,
+ * safety: chorus and reverb are rack blocks. */
 void ma_voice_pool_attach_rack(ma_voice_pool *pool, ma_rack *rack);
 [[nodiscard]] ma_frame ma_voice_pool_tick(ma_voice_pool *pool);
 /* Events are dispatched by the caller at block boundaries. */

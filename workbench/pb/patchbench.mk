@@ -4,7 +4,7 @@
 
 PB_BUILD := $(BUILD)/pb-obj
 PB_CORE_MODULES := pb_fields pb_derive pb_seq pb_undo pb_state pb_fft pb_probe pb_engine pb_bounce pb_host
-PB_UI_MODULES := pb_widgets pb_modules pb_views pb_rack
+PB_UI_MODULES := pb_widgets pb_modules pb_views pb_rack pb_mod
 PB_CORE_OBJS := $(PB_CORE_MODULES:%=$(PB_BUILD)/%.o)
 PB_RT_OBJ := $(PB_BUILD)/pb_rt.o
 PB_HOST_OBJS := $(BUILD)/ma_patch_file.o $(BUILD)/host_parse.o $(BUILD)/wav.o $(BUILD)/live_io.o $(WB_BUILD)/wb_hash.o

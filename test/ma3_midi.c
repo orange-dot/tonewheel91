@@ -97,7 +97,7 @@ static void controls(void) {
 
     const uint8_t assigned[] = {1,5,7,14,15,17,18,19,20,64,65,71,72,73,74,75,76,
         77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,102,103,104,
-        105,106,107,108,109,110,111,112,113,120,123};
+        105,106,107,108,109,110,111,112,113,116,117,118,119,120,123};
     for (unsigned cc = 0; cc < 128; cc++) {
         bool supported = false;
         for (size_t i = 0; i < sizeof assigned; i++) supported |= cc == assigned[i];
@@ -108,6 +108,21 @@ static void controls(void) {
         assert(map.stats.ignored_ccs == ignored + (supported ? 0 : 2));
     }
     assert(map.pool.config.unison_count == 1); /* CC114 never changes config */
+    /* CC116..119 are the four knobs of the rack's modulation bus (RK3); the
+     * loop above left each at 127. An idle bus takes them at once. */
+    for (unsigned k = 0; k < MA_MOD_KNOBS; k++) assert(map.rack.mod.value[MA_MOD_KNOB1 + k] == 1);
+    ma_midi_apply(&map, 0xb0, 118, 64);
+    assert(map.rack.mod.value[MA_MOD_KNOB3] == 64/127.0f && map.rack.mod.value[MA_MOD_KNOB4] == 1);
+    /* The pool hands the bus the mod wheel, the pressure and the effective
+     * macros before a render. The loop left the wheel, the pressure and
+     * every macro at 1; with Gravitacija and Ruin back at 0 the bus reads
+     * the pressure's share of each, as the voice does. */
+    ma_midi_apply(&map, 0xb0, 109, 0);
+    ma_midi_apply(&map, 0xb0, 112, 0);
+    tick(1);
+    assert(map.rack.mod.value[MA_MOD_WHEEL] == 1 && map.rack.mod.value[MA_MOD_PRESSURE] == 1);
+    assert(map.rack.mod.value[MA_MOD_GRAVITACIJA] == .45f && map.rack.mod.value[MA_MOD_RUIN] == .35f);
+    assert(map.rack.mod.value[MA_MOD_HEAT] == 1 && map.rack.mod.value[MA_MOD_SWARM] == 1);
     map.channel_mask = 1;
     ma_midi_apply(&map, 0x91, 60, 100);
     ma_midi_apply(&map, 0xb1, 7, 0);

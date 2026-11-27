@@ -639,6 +639,7 @@ All 128 notes are valid. NoteOn velocity zero is NoteOff for MIDI 1.0.
 | CC107 / CC108 | chorus mix / reverb mix: the mix of the rack's chorus or reverb block, added at the old defaults when the chain has none (RK2) |
 | CC109..113 | Gravitacija, Bloom, Heat, Ruin, Swarm |
 | CC114 | historical bank unison; ignored/counted by the fixed-configuration pool; use session `--unison` |
+| CC116..119 | knobs 1..4 of the insert rack's modulation bus (RK3) |
 | CC115 | GFM amount after MA4; ignored and counted before MA4 |
 | CC120 / CC123 | panic |
 
@@ -1113,7 +1114,7 @@ zone; transport does not define the DSP model.
 | BCS | implemented feedback-only in MA2-BCS; operator listening pending | ad hoc slice before MA2-4 |
 | Orbita | candidate; offline spike done 2026-11-07 (`docs/ma-orbita-spike-20261107.md`); hosted use in MA3 Hurt (`docs/ma3-hurt-orbita.md`) | v0.2 insertion choice |
 | Glas (formant bank, Orbita formants, formant grains) | implemented in the core 2026-11-07 by operator decision, exact bypass (`ma-constants.md` §10C); on the vector lanes since 2026-11-08 (`docs/ma3-glas-lanes-20261108.md`) | patch-file v4 if it stays |
-| Insert rack (EQ, utility; then chorus/reverb, delay, saturator, compressor) and modulation bus (rack targets RK3, global voice targets RK3b) | RK0 plan 2026-11-11; RK1 and RK1b (8-band EQ, editor, utility, `.mapatch` v5) committed `94cff34`; RK2 (chorus and reverb as blocks, delay, saturator, compressor, `.mapatch` v9) implemented 2026-11-16, listening open (`docs/ma-rack-rk2.md`); RK3/RK3b scope operator-confirmed (`docs/ma-rack-plan.md`) | RK3 |
+| Insert rack (EQ, utility; then chorus/reverb, delay, saturator, compressor) and modulation bus (rack targets RK3, global voice targets RK3b) | RK0 plan 2026-11-11; RK1 and RK1b (8-band EQ, editor, utility, `.mapatch` v5) committed `94cff34`; RK2 (chorus and reverb as blocks, delay, saturator, compressor, `.mapatch` v9) committed `e14b477`, listening open (`docs/ma-rack-rk2.md`); RK3 (modulation bus into rack parameters, `.mapatch` v10) committed 2026-11-27 (`docs/ma-rack-rk3.md`); RK3b scope operator-confirmed (`docs/ma-rack-plan.md`) | RK3b |
 | Circuit-derived oscillators (VCO-2 pitch law, B1 shapes, triangle shapers, supply coupling) | V1..V4 in the core 2026-11-12..14 by operator decision, exact bypass at `vco.analog` 0, file versions 6 to 8 (`docs/ma-vco-plan.md`); on the vector lanes since 2026-11-15; factory patch Kolo. V5 (sync) studied in SPICE and declined for the core (`docs/ma-vco5-spice.md`) | none queued |
 | Kosava | candidate; donor plan only | post-MA5 offline backlog if selected |
 | Mraz | research priority among wild concepts | unscheduled |
