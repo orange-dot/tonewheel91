@@ -38,6 +38,8 @@ enum {
     TW_KEYS      = 61,
     TW_WHEEL_MIN = 13, /* manual foldback floor   */
     TW_WHEEL_MAX = 91, /* manual foldback ceiling */
+    TW_WHEEL_LANES = 96, /* per-wheel banks padded to whole 8-wide vectors;
+                          * lanes 91..95 stay zero and are never summed */
 };
 
 /* Drawbar semitone offsets, leftmost (16') first. constants.md section 4. */
@@ -55,28 +57,28 @@ extern const float TW_DRAWBAR_GAIN[9];
 [[nodiscard]] int tw_wheel_index(int key, int drawbar);
 
 typedef struct {
-    float phase[TW_WHEELS]; /* [0, 1) */
-    float step[TW_WHEELS];
-    float keyed_gain[TW_WHEELS];
-    float keyed_target[TW_WHEELS];
-    float perc_gain[TW_WHEELS];
-    float perc_target[TW_WHEELS];
-    float leak_gain[TW_WHEELS]; /* static bleed-bus weights, sec 13; all
+    float phase[TW_WHEEL_LANES]; /* [0, 1) */
+    float step[TW_WHEEL_LANES];
+    float keyed_gain[TW_WHEEL_LANES];
+    float keyed_target[TW_WHEEL_LANES];
+    float perc_gain[TW_WHEEL_LANES];
+    float perc_target[TW_WHEEL_LANES];
+    float leak_gain[TW_WHEEL_LANES]; /* static bleed-bus weights, sec 13; all
                                  * zero at wear 0 */
-    float level[TW_WHEELS];     /* per-wheel level profile: 1 + wear x
+    float level[TW_WHEEL_LANES];     /* per-wheel level profile: 1 + wear x
                                  * (spread + zone trim), sec 11; exactly
                                  * 1.0 at wear 0 */
-    float t2[TW_WHEELS];        /* tooth-profile 2nd/3rd partial depths,
+    float t2[TW_WHEEL_LANES];        /* tooth-profile 2nd/3rd partial depths,
                                  * sec 12: wear x base x 4/teeth; exact
                                  * harmonics of the wheel's own phase, so
                                  * per-wheel and IMD-free; 0 at wear 0 */
-    float t3[TW_WHEELS];
-    float rev_phase[TW_WHEELS]; /* shaft-rotation phase [0, 1) at
+    float t3[TW_WHEEL_LANES];
+    float rev_phase[TW_WHEEL_LANES]; /* shaft-rotation phase [0, 1) at
                                  * f_wheel/teeth, sec 12 motion AM;
                                  * random start per wheel, advances
                                  * always (wear-independent state) */
-    float rev_step[TW_WHEELS];
-    float am_g[TW_WHEELS];      /* motion-AM depth, wear x max x draw;
+    float rev_step[TW_WHEEL_LANES];
+    float am_g[TW_WHEEL_LANES];      /* motion-AM depth, wear x max x draw;
                                  * exactly 0 at wear 0 */
     float pk2, pk3;             /* pickup nonlinearity, sec 12: cubic
                                  * series of (1 - exp(-alpha x))/alpha
@@ -91,6 +93,9 @@ typedef struct {
     float perc_smooth;          /* separate one-pole coefficient: perc_target's
                                   * own decay toward 0 (tau fast/slow, sec 8);
                                   * keyed's smooth above is untouched by this */
+    bool lanes;                 /* the eight-wide engine runs the wheels;
+                                 * last member: everything before it is
+                                 * float, so engines compare by memcmp */
 } tw_generator;
 
 typedef struct {
@@ -126,6 +131,12 @@ void tw_generator_set_perc_tau(tw_generator *g, float sample_rate_hz, float tau_
  * mid-render return to 0 rejoins the never-worn render (the scanner-OFF
  * discipline). Phase state is untouched. */
 void tw_generator_set_wear(tw_generator *g, float wear);
+
+/* Wheel engines, same bits per wheel (docs/organ-perf-plan.md P2). AUTO,
+ * the init default, runs eight wheels per AVX2 vector when the CPU has
+ * them; SCALAR runs one wheel at a time, the reference and test twin. */
+enum { TW_ENGINE_AUTO = 0, TW_ENGINE_SCALAR = 1 };
+void tw_generator_set_engine(tw_generator *g, int engine);
 
 /* Advance all 91 wheels one sample. Constant cost regardless of targets:
  * behavior differences are gain-gated, never branch-gated. */
@@ -250,6 +261,8 @@ typedef struct {
     float swell_target, swell_gain, swell_coeff;
     tw_contact_ev pend[TW_KEYS][TW_KEY_EVMAX];
     uint8_t pend_n[TW_KEYS], pend_i[TW_KEYS];
+    int64_t next_due; /* no pending contact event before this frame;
+                       * INT64_MAX = none pending */
     uint32_t out_of_compass;
 } tw_organ;
 

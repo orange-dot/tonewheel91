@@ -39,7 +39,7 @@ $(shell mkdir -p $(BUILD) && printf '%s\n' '$(BUILD_FLAGS)' | cmp -s - $(BUILD)/
 # The core stays freestanding-clean; drivers and tests are hosted.
 CORE_CFLAGS := $(CFLAGS) -ffreestanding
 
-CORE_OBJS := $(BUILD)/generator.o $(BUILD)/midi.o $(BUILD)/organ.o $(BUILD)/scanner.o $(BUILD)/drive.o $(BUILD)/rotary.o
+CORE_OBJS := $(BUILD)/generator.o $(BUILD)/generator_lanes.o $(BUILD)/midi.o $(BUILD)/organ.o $(BUILD)/scanner.o $(BUILD)/drive.o $(BUILD)/rotary.o
 
 # The electric-piano line (docs/piano-backlog.md part 1). Sibling core, not
 # a fork: ep_voice.c includes epiano.h, which includes tonewheel.h for the
@@ -288,6 +288,15 @@ $(BUILD)/bench_ma: driver/bench_ma.c $(MA_RUNTIME_OBJS) | $(BUILD)
 .PHONY: bench-ma
 bench-ma: $(BUILD)/bench_ma
 	$(BUILD)/bench_ma
+
+# ORG-PERF (docs/organ-perf-plan.md): organ chain cost per 128-frame block.
+$(BUILD)/bench_organ: driver/bench_organ.c $(CORE_OBJS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) driver/bench_organ.c $(CORE_OBJS) $(LDFLAGS) -o $@ $(LDLIBS)
+
+.PHONY: bench-organ
+all: $(BUILD)/bench_organ
+bench-organ: $(BUILD)/bench_organ
+	$(BUILD)/bench_organ
 
 $(BUILD)/exhibit_ma_character: driver/exhibit_ma_character.c $(BUILD)/wav.o $(MA_RUNTIME_OBJS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) driver/exhibit_ma_character.c $(BUILD)/wav.o $(MA_RUNTIME_OBJS) $(LDFLAGS) -o $@ -lm $(LDLIBS)

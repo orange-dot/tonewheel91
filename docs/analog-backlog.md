@@ -14,7 +14,8 @@ target-budget limits are recorded in `docs/ma2-perf-evidence.md`.
 This document is decision-complete for `MA0` and the first implementation
 slice; task state and validation results live in `docs/ma-dev-journal.md`.
 
-The organ and `ep73` lines are frozen. This backlog replaces the former
+The organ and `ep73` lines are frozen (2026-11-28: the organ core is
+unfrozen for performance-only work, `docs/organ-perf-plan.md` OPD1). This backlog replaces the former
 plan to reproduce one five-voice synthesizer from 1978. The older machine
 now supplies a physical vocabulary — two VCOs, voice cards, a driven
 four-pole lowpass, RC envelopes, cross-modulation and unison — rather than

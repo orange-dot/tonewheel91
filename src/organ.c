@@ -190,6 +190,7 @@ void tw_organ_init(tw_organ *o, float sample_rate_hz) {
     *o = (tw_organ){ 0 };
     o->rate = sample_rate_hz;
     o->rng = 0x7477393174773931u; /* fixed seed: determinism contract */
+    o->next_due = INT64_MAX;
     for (int b = 0; b < TW_DRAWBARS; b++)
         for (int k = 1; k <= TW_KEYS; k++) {
             uint8_t *tap = o->taps[b][tw_wheel_index(k, b)];
@@ -244,6 +245,7 @@ static void schedule_key(tw_organ *o, int key, int target, int span) {
     }
     o->pend_n[key] = (uint8_t)n;
     o->pend_i[key] = 0;
+    if (n > 0 && ev[0].frame < o->next_due) o->next_due = ev[0].frame;
 }
 
 void tw_organ_note(tw_organ *o, int midi_note, bool down, int velocity) {
@@ -332,6 +334,7 @@ void tw_organ_panic(tw_organ *o) {
         o->made[k] = 0;
         for (int b = 0; b < TW_DRAWBARS; b++) o->contact[k][b] = false;
     }
+    o->next_due = INT64_MAX;
     for (int w = 0; w < TW_WHEELS; w++) o->gen.perc_target[w] = 0.0f;
     o->perc.wheel = 0;
     o->perc.armed = true; /* the contacts went with the keys, so does K */
@@ -347,12 +350,21 @@ float tw_organ_tick(tw_organ *o) {
         o->perc.armed = true;
         o->perc.rearm_at = 0;
     }
-    for (int k = 0; k < TW_KEYS; k++) {
-        while (o->pend_i[k] < o->pend_n[k]
-               && o->pend[k][o->pend_i[k]].frame <= o->now) {
-            tw_contact_ev e = o->pend[k][o->pend_i[k]++];
-            apply_contact(o, k, e.bus, e.closed);
+    /* Contact events: the keys are walked in the same order as ever, but
+     * only on a frame where one is due; next_due is never later than the
+     * earliest pending event (schedule_key lowers it). */
+    if (o->now >= o->next_due) {
+        int64_t next = INT64_MAX;
+        for (int k = 0; k < TW_KEYS; k++) {
+            while (o->pend_i[k] < o->pend_n[k]
+                   && o->pend[k][o->pend_i[k]].frame <= o->now) {
+                tw_contact_ev e = o->pend[k][o->pend_i[k]++];
+                apply_contact(o, k, e.bus, e.closed);
+            }
+            if (o->pend_i[k] < o->pend_n[k] && o->pend[k][o->pend_i[k]].frame < next)
+                next = o->pend[k][o->pend_i[k]].frame;
         }
+        o->next_due = next;
     }
     o->now++;
     tw_frame f = tw_generator_tick(&o->gen);

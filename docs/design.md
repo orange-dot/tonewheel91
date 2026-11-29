@@ -156,6 +156,18 @@ bounce), fixed iteration budgets, clamped and sanitized control inputs.
 Never `-ffast-math`; `-ffp-contract=off` for cross-build stability. Tests
 assert two-run FNV-64 signature equality.
 
+The generator has two engines with the same bits (ORG-PERF,
+`docs/organ-perf-plan.md`):
+
+- **SCALAR**, one wheel at a time, is the reference and the test twin.
+- **AUTO**, eight wheels per AVX2 vector, is chosen at runtime.
+
+Both run one kernel source (`src/tw_wheel_kernel.h`) with the same unfused
+operations, and the wheel sums are taken in wheel order. A change to the
+wheel model goes into that kernel only. The engine twin test
+(`test_engine_twin`) compares output and whole generator state after every
+block.
+
 ## Targets and budget
 
 Two targets, in order:

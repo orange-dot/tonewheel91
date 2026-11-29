@@ -2508,6 +2508,56 @@ static void test_wear_knob(void) {
 }
 
 
+/* ORG-PERF P2 (docs/organ-perf-plan.md): the eight-wide and the one-wheel
+ * engines, bit for bit. One random control script drives two instruments;
+ * after every 128-frame block the stereo output and the whole generator
+ * state (every float before the engine flag) must match. */
+static void test_engine_twin(void) {
+    static tw_instrument a, b;
+    tw_instrument_init(&a, 48000.0f);
+    tw_instrument_init(&b, 48000.0f);
+    tw_generator_set_engine(&b.organ.gen, TW_ENGINE_SCALAR);
+    CHECK(a.organ.gen.lanes && !b.organ.gen.lanes,
+          "AUTO must pick the lanes on this x86-64-v3 host, SCALAR must not");
+
+    const float wear[3] = { 0.0f, TW_WEAR_DEFAULT, 1.0f };
+    uint64_t s = 0x6f72672d70657266u;
+    int out_bad = 0, state_bad = 0, events = 0;
+    for (int blk = 0; blk < 800; blk++) {
+        for (int n = (int)(tw_splitmix64(&s) % 4); n > 0; n--, events++) {
+            uint64_t r = tw_splitmix64(&s);
+            int note = 36 + (int)(r % 61), v = (int)((r >> 16) % 128);
+            tw_instrument *in[2] = { &a, &b };
+            for (int k = 0; k < 2; k++) {
+                tw_organ *o = &in[k]->organ;
+                switch ((r >> 8) % 12) {
+                case 0: case 1: case 2: tw_organ_note(o, note, true, 1 + v % 127); break;
+                case 3: case 4: tw_organ_note(o, note, false, 0); break;
+                case 5: case 6: tw_organ_note_depth(o, note, v); break;
+                case 7: tw_organ_set_drawbar(o, (int)((r >> 24) % 9), (int)((r >> 28) % 9)); break;
+                case 8: tw_organ_set_percussion(o, r >> 32 & 1, r >> 33 & 1, r >> 34 & 1, r >> 35 & 1); break;
+                case 9: tw_organ_set_vibrato(o, (int)((r >> 24) % 7)); break;
+                case 10: tw_organ_set_wear(o, wear[(r >> 24) % 3]); break;
+                default:
+                    if ((r >> 24) % 16 == 0) tw_organ_panic(o);
+                    else tw_organ_set_swell(o, (float)v / 127.0f);
+                    tw_instrument_set_drive(in[k], (float)((r >> 40) % 4) / 4.0f);
+                    tw_rotary_set_mode(&in[k]->rotary, (int)((r >> 44) % 4));
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < 128; i++) {
+            tw_stereo x = tw_instrument_tick_stereo(&a), y = tw_instrument_tick_stereo(&b);
+            out_bad += memcmp(&x, &y, sizeof x) != 0;
+        }
+        state_bad += memcmp(&a.organ.gen, &b.organ.gen, offsetof(tw_generator, lanes)) != 0;
+    }
+    CHECK(events > 1000, "twin script too thin: %d events", events);
+    CHECK(out_bad == 0, "engines differ on %d of %d frames", out_bad, 800 * 128);
+    CHECK(state_bad == 0, "generator state differs after %d of 800 blocks", state_bad);
+}
+
 void test_organ_suite(void) {
     test_frequency_table();
     test_foldback();
@@ -2547,4 +2597,5 @@ void test_organ_suite(void) {
     test_wear_leakage();
     test_wear_hum();
     test_wear_knob();
+    test_engine_twin();
 }

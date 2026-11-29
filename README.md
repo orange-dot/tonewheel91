@@ -39,6 +39,12 @@ moved the percussion-on baselines and nothing else: every
 percussion-off signature, the M7 wear identity anchor included,
 reproduces bit-for-bit.
 
+ORG-PERF (2026-11-29, `docs/organ-perf-p2-20261129.md`): the generator
+runs eight wheels per AVX2 vector beside a one-wheel reference engine with
+the same bits, and the worst-case organ chain fell from about 1.35 M to
+0.31 M cycles per 128-frame block (about 4 % of the deadline), with every
+pinned signature unchanged.
+
 A second instrument shares the repo and the kernels: **ep73**, a tine
 electric piano (`docs/piano-backlog.md`). It is a sibling core, not a
 framework — 73 struck voices of three clamped-free tine modes each, a
@@ -68,6 +74,7 @@ hashes included — reproduce bit-for-bit.
     make check-ma-vco-couple # two oscillator cores on one supply (locking); docs/ma-vco4-spice.md
     make check-ma3-shows # new Blues/all-Mamut Hurt score checks; no audio
     make bench-ma  # five-card CPU/wall timing and pinned PCM checks (host only)
+    make bench-organ  # organ chain cycles per 128-frame block; docs/organ-perf-plan.md
     make audition-ma2-4  # dry chord/unison comparison: character 0 / .20 / 1
     make audition-ma2-5  # one/three/five-card stereo and shared-body comparison
     make exhibit   # renders the evidence WAVs into build/

@@ -1,5 +1,6 @@
 /* tonewheel91 generator. Freestanding: no OS, no libm, no allocation. */
-#include "tonewheel.h"
+#define ML_W 1
+#include "tw_wheel_kernel.h"
 
 /* Twelve driver/driven gear-tooth pairs, note classes C..B.
  * constants.md section 2. */
@@ -181,6 +182,7 @@ void tw_generator_init(tw_generator *g, float sample_rate_hz, float tau_s) {
     tw_generator_set_wear(g, 0.0f); /* idealized reference; organ sets the
                                      * shipped default */
     g->smooth = smooth_coeff(sample_rate_hz, tau_s);
+    tw_generator_set_engine(g, TW_ENGINE_AUTO);
     g->perc_smooth = g->smooth; /* harmless default: perc_target starts at 0 */
 }
 
@@ -206,79 +208,36 @@ void tw_generator_set_perc_targets(tw_generator *g, const float t[TW_WHEELS]) {
     set_targets(g->perc_target, t);
 }
 
-static inline void wheel_tick(tw_generator *g, int i, float c,
-                              float *keyed, float *perc, float *leak) {
-    float p = g->phase[i] + g->step[i];
-    p -= (p >= 1.0f) ? 1.0f : 0.0f;
-    g->phase[i] = p;
-    float raw = tw_sin_turns(p);
-
-    /* Tooth profile (sec 12): 2nd/3rd partials on the wheel's own phase
-     * — exact harmonics, so per-wheel and IMD-free. Both depths are
-     * exactly 0 at wear 0, leaving raw bit-untouched. */
-    float p2 = p + p;
-    p2 -= (p2 >= 1.0f) ? 1.0f : 0.0f;
-    float p3 = p2 + p;
-    p3 -= (p3 >= 1.0f) ? 1.0f : 0.0f;
-    float emf = raw + g->t2[i] * tw_sin_turns(p2) + g->t3[i] * tw_sin_turns(p3);
-
-    /* Motion AM (sec 12): the shaft wobble modulates the whole induced
-     * EMF at the wheel's own rotation rate. The accumulator always
-     * advances (constant cost, wear-independent state); the depth is
-     * exactly 0 at wear 0, making the factor exactly 1. */
-    float rp = g->rev_phase[i] + g->rev_step[i];
-    rp -= (rp >= 1.0f) ? 1.0f : 0.0f;
-    g->rev_phase[i] = rp;
-    emf *= 1.0f + g->am_g[i] * tw_sin_turns(rp);
-
-    /* Pickup nonlinearity (sec 12): asymmetric and memoryless, one
-     * pickup per wheel, so harmonic distortion only — never IMD. The
-     * series' static term is removed at the source ([decision] sec
-     * 12.1: the matching transformer passes no DC), hence e2 - 1/2.
-     * Both coefficients are exactly 0 at wear 0. */
-    float e2 = emf * emf;
-    emf = emf - g->pk2 * (e2 - 0.5f) + g->pk3 * e2 * emf;
-
-    float w = emf * g->level[i];
-
-    /* One-pole gain smoothing shapes the click; snapping to target
-     * below -180 dB keeps decaying banks out of denormal range. */
-    float kt = g->keyed_target[i];
-    float kg = g->keyed_gain[i] + c * (kt - g->keyed_gain[i]);
-    kg = (tw_fabsf(kg - kt) < 1e-9f) ? kt : kg;
-    g->keyed_gain[i] = kg;
-
-    /* perc_target is its own envelope: it decays toward 0 on its own
-     * one-pole (perc_smooth, tau fast/slow), set to peak only at a
-     * trigger (organ.c). perc_gain then chases that moving target on
-     * the same click tau as keyed, same denormal-safe snap. */
-    float pt = g->perc_target[i] - g->perc_smooth * g->perc_target[i];
-    pt = (tw_fabsf(pt) < 1e-9f) ? 0.0f : pt;
-    g->perc_target[i] = pt;
-    float pg = g->perc_gain[i] + c * (pt - g->perc_gain[i]);
-    pg = (tw_fabsf(pg - pt) < 1e-9f) ? pt : pg;
-    g->perc_gain[i] = pg;
-
-    *keyed += w * kg;
-    *perc += w * pg;
-    /* The bleed bus taps the conditioned wire signal (sec 13 [ISMA19]:
-     * the per-pickup filters shape what leaks), so the leak carries the
-     * wheel's wear colour too. Exactly +0 while every weight is 0. */
-    *leak += w * g->leak_gain[i];
+void tw_generator_set_engine(tw_generator *g, int engine) {
+    g->lanes = engine != TW_ENGINE_SCALAR && tw_generator_lanes_supported();
 }
 
+/* The wheel model lives in tw_wheel_kernel.h, written once for both
+ * engines. The running sums are taken in wheel order either way, and the
+ * keyed sum is captured after wheel 16 — the sub-80 Hz fundamentals that
+ * bypass the scanner line (sec 9) — so both engines give the totals of the
+ * single-loop original (same additions in the same order). */
 tw_frame tw_generator_tick(tw_generator *g) {
     const float c = g->smooth;
-    float keyed = 0.0f, perc = 0.0f, leak = 0.0f;
-    /* Two ranges, one arithmetic sequence: the running keyed sum is
-     * captured after wheel 16 — the sub-80 Hz fundamentals that bypass
-     * the scanner line (sec 9) — so the totals stay bit-identical to the
-     * single-loop original (same additions in the same order). */
-    for (int i = 0; i < TW_SCAN_LOW_WHEELS; i++)
-        wheel_tick(g, i, c, &keyed, &perc, &leak);
-    float keyed_low = keyed;
-    for (int i = TW_SCAN_LOW_WHEELS; i < TW_WHEELS; i++)
-        wheel_tick(g, i, c, &keyed, &perc, &leak);
+    float keyed = 0.0f, perc = 0.0f, leak = 0.0f, keyed_low = 0.0f;
+    if (g->lanes) {
+        float tk[TW_WHEEL_LANES], tp[TW_WHEEL_LANES], tl[TW_WHEEL_LANES];
+        tw_generator_lanes_step(g, c, tk, tp, tl);
+        for (int i = 0; i < TW_WHEELS; i++) {
+            if (i == TW_SCAN_LOW_WHEELS) keyed_low = keyed;
+            keyed += tk[i];
+            perc += tp[i];
+            leak += tl[i];
+        }
+    } else {
+        for (int i = 0; i < TW_WHEELS; i++) {
+            if (i == TW_SCAN_LOW_WHEELS) keyed_low = keyed;
+            tw_wheel_terms t = tw_wheel_step(g, i, c);
+            keyed += t.keyed;
+            perc += t.perc;
+            leak += t.leak;
+        }
+    }
 
     /* Mains hum (sec 1) rides the bleed bus; the phase always advances,
      * the gain is exactly 0 at wear 0 (leak stays +0). */
